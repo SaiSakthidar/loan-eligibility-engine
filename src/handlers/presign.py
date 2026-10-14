@@ -5,6 +5,7 @@ from functools import cache
 
 import boto3
 from aws_lambda_powertools import Logger
+from botocore.config import Config
 
 from src.common import batches
 from src.common.db import get_conn
@@ -16,9 +17,16 @@ URL_EXPIRY_SECONDS = 300
 _SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
+def make_s3_client(region: str):
+    """S3 client pinned to the regional endpoint. Presigned URLs on the global endpoint
+    (bucket.s3.amazonaws.com) get a 307 redirect for non-us-east-1 buckets."""
+    return boto3.client("s3", region_name=region, endpoint_url=f"https://s3.{region}.amazonaws.com",
+                        config=Config(signature_version="s3v4", s3={"addressing_style": "virtual"}))
+
+
 @cache
 def _s3():
-    return boto3.client("s3")
+    return make_s3_client(os.environ["AWS_REGION"])
 
 
 def create_upload(conn, s3, bucket: str, body: dict) -> tuple[int, dict]:
@@ -33,7 +41,9 @@ def create_upload(conn, s3, bucket: str, body: dict) -> tuple[int, dict]:
 
     batch, needs_upload = batches.create_or_get(conn, filename=filename[:255], size_bytes=size,
                                                 file_sha256=sha)
-    if not needs_upload:
+    # A pending batch never received its file (closed tab, failed POST): hand out a fresh URL
+    # for the same batch. If two uploads ever land, the ingest claim makes the second a no-op.
+    if not needs_upload and batch.status != "pending":
         return 200, {"batch_id": str(batch.batch_id), "duplicate": True, "status": batch.status}
     post = s3.generate_presigned_post(
         Bucket=bucket, Key=batch.s3_key, Fields={"Content-Type": "text/csv"},

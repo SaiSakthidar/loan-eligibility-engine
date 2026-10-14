@@ -31,10 +31,21 @@ def test_new_upload_returns_presigned_post_with_size_limit(conn, s3):
     assert ["content-length-range", 1, 100 * 1024 * 1024] in policy["conditions"]
 
 
-def test_same_file_is_reported_as_duplicate(conn, s3):
+def test_same_file_is_reported_as_duplicate_once_received(conn, s3):
+    from src.common import batches
+
+    _, first = create_upload(conn, s3, "uploads-bkt", body())
+    batches.claim_for_processing(conn, first["batch_id"])  # the file arrived and ingest started
+    status, again = create_upload(conn, s3, "uploads-bkt", body())
+    assert status == 200 and again == {"batch_id": first["batch_id"], "duplicate": True, "status": "processing"}
+
+
+def test_pending_batch_whose_file_never_arrived_gets_a_fresh_upload(conn, s3):
+    # An upload that never landed (closed tab, network error) must not lock the file out forever.
     _, first = create_upload(conn, s3, "uploads-bkt", body())
     status, again = create_upload(conn, s3, "uploads-bkt", body())
-    assert status == 200 and again == {"batch_id": first["batch_id"], "duplicate": True, "status": "pending"}
+    assert status == 201 and again["batch_id"] == first["batch_id"] and again["duplicate"] is False
+    assert again["upload"]["fields"]["key"] == f"uploads/{first['batch_id']}.csv"
 
 
 @pytest.mark.parametrize("over, message", [
@@ -52,3 +63,15 @@ def test_parse_json_body_handles_base64_and_rejects_garbage():
     assert parse_json_body({"body": raw, "isBase64Encoded": True}) == {"a": 1}
     with pytest.raises(BadRequest):
         parse_json_body({"body": "not json"})
+
+
+def test_presigned_post_targets_the_regional_endpoint(conn, monkeypatch):
+    # A global-endpoint URL (bucket.s3.amazonaws.com) gets a 307 redirect for buckets outside
+    # us-east-1, so the browser upload silently never lands.
+    from src.handlers.presign import make_s3_client
+
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "AKIDEXAMPLE")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "secret")
+    status, resp = create_upload(conn, make_s3_client("ap-southeast-2"), "uploads-bkt", body())
+    assert status == 201
+    assert resp["upload"]["url"] == "https://uploads-bkt.s3.ap-southeast-2.amazonaws.com/"
