@@ -1,0 +1,8 @@
+{
+  "name": "loan-eligibility-engine",
+  "private": true,
+  "devDependencies": {
+    "serverless": "^4",
+    "serverless-python-requirements": "^6"
+  }
+}

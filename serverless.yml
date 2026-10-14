@@ -1,0 +1,110 @@
+service: clickpe-loan-engine
+frameworkVersion: "4"
+
+plugins:
+  - serverless-python-requirements
+
+custom:
+  dbUser: loan_admin
+  pythonRequirements:
+    slim: true
+    # Cross-install arm64 wheels from an x86_64 host without Docker.
+    # Each entry is "flag value" (the plugin splits on whitespace); bare numbers break it.
+    pipCmdExtraArgs:
+      - "--platform manylinux2014_aarch64"
+      - "--only-binary=:all:"
+      - "--python-version 3.12"
+      - "--implementation cp"
+
+provider:
+  name: aws
+  runtime: python3.12
+  architecture: arm64
+  region: ap-southeast-2
+  profile: clickpe
+  stage: ${opt:stage, 'dev'}
+  memorySize: 512
+  timeout: 29
+  logRetentionInDays: 14
+  vpc:
+    securityGroupIds:
+      - !GetAtt LambdaSecurityGroup.GroupId
+    subnetIds:
+      - !Ref PrivateSubnetA
+      - !Ref PrivateSubnetB
+  environment:
+    DB_HOST: !GetAtt Database.Endpoint.Address
+    DB_PORT: "5432"
+    DB_NAME: loans
+    DB_USER: ${self:custom.dbUser}
+    DB_PASSWORD: ${ssm:/clickpe/${sls:stage}/db/password}
+    UPLOAD_BUCKET: !Ref UploadBucket
+    POWERTOOLS_SERVICE_NAME: loan-engine
+    POWERTOOLS_LOG_LEVEL: INFO
+  iam:
+    role:
+      statements:
+        - Effect: Allow
+          Action: [s3:GetObject, s3:PutObject]
+          Resource: !Sub "${UploadBucket.Arn}/uploads/*"
+
+package:
+  patterns:
+    - "!**"
+    - "src/**"
+    - "db/migrations/**"
+    - "!**/__pycache__/**"
+
+functions:
+  presign:
+    handler: src/handlers/presign.handler
+    reservedConcurrency: 2
+    events:
+      - httpApi: { method: POST, path: /upload-url }
+  status:
+    handler: src/handlers/status.handler
+    reservedConcurrency: 2
+    events:
+      - httpApi: { method: GET, path: "/status/{batch_id}" }
+  ingest:
+    handler: src/handlers/ingest.handler
+    timeout: 300
+    memorySize: 1024
+    reservedConcurrency: 5
+    environment:
+      N8N_WEBHOOK_URL: !Sub "http://${N8nInstance.PrivateIp}:5678/webhook/match"
+      WEBHOOK_SECRET: ${ssm:/clickpe/${sls:stage}/webhook/secret}
+    events:
+      - sqs:
+          arn: !GetAtt IngestQueue.Arn
+          batchSize: 1
+          functionResponseType: ReportBatchItemFailures
+  migrate:
+    handler: src/handlers/migrate.handler
+    timeout: 120
+    reservedConcurrency: 1
+
+resources:
+  - ${file(resources/vpc.yml)}
+  - ${file(resources/security-groups.yml)}
+  - ${file(resources/rds.yml)}
+  - ${file(resources/storage.yml)}
+  - ${file(resources/sqs.yml)}
+  - ${file(resources/ec2-n8n.yml)}
+  - ${file(resources/alarms.yml)}
+  - ${file(resources/outputs.yml)}
+  - extensions:
+      HttpApi:
+        Properties:
+          CorsConfiguration:
+            AllowOrigins:
+              - !Sub "https://${UiDistribution.DomainName}"
+              - http://localhost:8000
+            AllowMethods: [GET, POST, OPTIONS]
+            AllowHeaders: [content-type]
+            MaxAge: 600
+      HttpApiStage:
+        Properties:
+          DefaultRouteSettings:
+            ThrottlingBurstLimit: 10
+            ThrottlingRateLimit: 5

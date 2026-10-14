@@ -1,0 +1,66 @@
+Resources:
+  N8nRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ec2.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+      Policies:
+        - PolicyName: n8n-bootstrap
+          PolicyDocument:
+            Statement:
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub "${ArtifactsBucket.Arn}/n8n/*"
+              - Effect: Allow
+                Action: ssm:GetParameter
+                Resource: !Sub "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/clickpe/${sls:stage}/n8n/*"
+  N8nInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties: { Roles: [!Ref N8nRole] }
+  N8nInstance:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: "{{resolve:ssm:/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64}}"
+      InstanceType: t4g.small
+      SubnetId: !Ref PublicSubnet
+      SecurityGroupIds: [!GetAtt N8nSecurityGroup.GroupId]
+      IamInstanceProfile: !Ref N8nInstanceProfile
+      MetadataOptions: { HttpTokens: required }
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs: { VolumeSize: 20, VolumeType: gp3, Encrypted: true }
+      Tags: [{ Key: Name, Value: !Sub "${AWS::StackName}-n8n" }]
+      UserData:
+        Fn::Base64: !Sub
+          - |
+            #!/bin/bash
+            set -euxo pipefail
+            dnf install -y docker
+            systemctl enable --now docker
+            mkdir -p /usr/local/lib/docker/cli-plugins
+            curl -fsSL https://github.com/docker/compose/releases/download/v2.29.7/docker-compose-linux-aarch64 \
+              -o /usr/local/lib/docker/cli-plugins/docker-compose
+            chmod +x /usr/local/lib/docker/cli-plugins/docker-compose
+            mkdir -p /opt/n8n && cd /opt/n8n
+            # `make n8n-push` uploads the compose file; wait for it on first boot.
+            for i in $(seq 1 180); do
+              aws s3 cp s3://${Bucket}/n8n/docker-compose.yml docker-compose.yml && break
+              sleep 10
+            done
+            param() { aws ssm get-parameter --region ${AWS::Region} --with-decryption --name "$1" --query Parameter.Value --output text; }
+            TOKEN=$(curl -s -X PUT http://169.254.169.254/latest/api/token -H "X-aws-ec2-metadata-token-ttl-seconds: 300")
+            PRIVATE_IP=$(curl -s -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/local-ipv4)
+            umask 077
+            cat > .env <<ENV
+            N8N_ENCRYPTION_KEY=$(param /clickpe/${Stage}/n8n/encryption_key)
+            N8N_DB_PASSWORD=$(param /clickpe/${Stage}/n8n/db_password)
+            N8N_PRIVATE_IP=$PRIVATE_IP
+            ENV
+            docker compose up -d
+          - Bucket: !Ref ArtifactsBucket
+            Stage: ${sls:stage}

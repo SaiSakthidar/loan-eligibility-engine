@@ -1,0 +1,11 @@
+Outputs:
+  UploadBucketName: { Value: !Ref UploadBucket }
+  ArtifactsBucketName: { Value: !Ref ArtifactsBucket }
+  UiBucketName: { Value: !Ref UiBucket }
+  UiDistributionId: { Value: !Ref UiDistribution }
+  UiUrl: { Value: !Sub "https://${UiDistribution.DomainName}" }
+  N8nInstanceId: { Value: !Ref N8nInstance }
+  N8nPrivateIp: { Value: !GetAtt N8nInstance.PrivateIp }
+  DatabaseEndpoint: { Value: !GetAtt Database.Endpoint.Address }
+  IngestDlqUrl: { Value: !Ref IngestDlq }
+  AlertsTopicArn: { Value: !Ref AlertsTopic }
