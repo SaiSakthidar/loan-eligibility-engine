@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Loan Eligibility Engine — Upload</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 720px; margin: 3rem auto; padding: 0 1rem; color: #1f2937; }
+    .card { border: 1px solid #e5e7eb; border-radius: 12px; padding: 1.5rem; }
+    ol.states { display: flex; gap: .5rem; list-style: none; padding: 0; flex-wrap: wrap; }
+    ol.states li { padding: .25rem .6rem; border-radius: 999px; background: #f3f4f6; font-size: .85rem; }
+    ol.states li.done { background: #d1fae5; } ol.states li.current { background: #2563eb; color: #fff; }
+    ol.states li.failed { background: #fee2e2; color: #991b1b; }
+    #error { color: #b91c1c; } table { border-collapse: collapse; } td { padding: .2rem .8rem .2rem 0; }
+  </style>
+</head>
+<body>
+  <h1>Upload users CSV</h1>
+  <div class="card">
+    <input type="file" id="file" accept=".csv,text/csv">
+    <button id="upload" disabled>Upload</button>
+    <p id="message"></p><p id="error"></p>
+    <ol class="states" id="states"></ol>
+    <table id="counts"></table>
+    <ul id="rejections"></ul>
+  </div>
+  <script src="config.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

@@ -18,6 +18,7 @@ node_modules/
 # Local data / artifacts
 synthetic/*.csv
 previews/
+ui/config.js
 *.log
 
 # Assignment brief (not part of the deliverable)
