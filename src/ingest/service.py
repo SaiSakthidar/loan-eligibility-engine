@@ -105,11 +105,16 @@ def _validated_rows(reader: csv.DictReader, stats: IngestStats,
         except RowError as exc:
             stats.rejected += 1
             if len(stats.errors) < settings.max_error_rows:
-                stats.errors.append((record_num, {k: v for k, v in raw.items() if isinstance(k, str)},
-                                     str(exc)))
+                stats.errors.append((record_num, _storable(raw), str(exc)))
             continue
         stats.valid += 1
         yield record_num, row
+
+
+def _storable(raw: dict) -> dict:
+    """Rejected-row copy safe for JSONB: string keys only, NUL bytes removed."""
+    return {k: v.replace("\x00", "") if isinstance(v, str) else v
+            for k, v in raw.items() if isinstance(k, str)}
 
 
 def _notify(conn, batch_id: UUID, settings: IngestSettings) -> str:

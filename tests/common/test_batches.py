@@ -59,3 +59,19 @@ def test_mark_webhook_sent_sets_timestamp(conn):
 
 def test_get_unknown_returns_none(conn):
     assert batches.get(conn, "00000000-0000-4000-8000-000000000000") is None
+
+
+def test_batch_stuck_in_processing_can_be_uploaded_again(conn):  # Final review #2: DLQ'd batch
+    first, _ = new(conn)
+    batches.claim_for_processing(conn, first.batch_id)
+    conn.execute("UPDATE upload_batches SET updated_at = now() - interval '7 minutes' WHERE batch_id=%s",
+                 (first.batch_id,))
+    again, needs_upload = new(conn)
+    assert needs_upload and again.batch_id == first.batch_id and again.status == "pending"
+
+
+def test_recent_processing_batch_is_not_reset(conn):
+    first, _ = new(conn)
+    batches.claim_for_processing(conn, first.batch_id)
+    again, needs_upload = new(conn)
+    assert not needs_upload and again.status == "processing"

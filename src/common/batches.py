@@ -39,7 +39,8 @@ def s3_key_for(batch_id: UUID | str) -> str:
 
 def create_or_get(conn: psycopg.Connection, *, filename: str, size_bytes: int,
                   file_sha256: str) -> tuple[Batch, bool]:
-    """Return (batch, needs_upload). A failed upload of the same file is reset and reused."""
+    """Return (batch, needs_upload). A failed or abandoned (stale processing) upload of the
+    same file is reset and reused."""
     batch_id = uuid4()
     with conn.cursor(row_factory=class_row(Batch)) as cur:
         cur.execute(
@@ -51,6 +52,8 @@ def create_or_get(conn: psycopg.Connection, *, filename: str, size_bytes: int,
                    size_bytes = EXCLUDED.size_bytes, rows_total = NULL, rows_valid = NULL,
                    rows_rejected = NULL, webhook_sent_at = NULL, updated_at = now()
              WHERE upload_batches.status = 'failed'
+                OR (upload_batches.status = 'processing'   -- retries exhausted (DLQ) or crashed
+                    AND upload_batches.updated_at < now() - interval '{STALE_PROCESSING}')
             RETURNING {_COLUMNS}
             """,
             {"id": batch_id, "fn": filename, "size": size_bytes, "key": s3_key_for(batch_id),

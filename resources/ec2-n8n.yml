@@ -25,7 +25,9 @@ Resources:
   N8nInstance:
     Type: AWS::EC2::Instance
     Properties:
-      ImageId: "{{resolve:ssm:/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64}}"
+      # Pinned: an unversioned SSM AMI reference re-resolves on every deploy and would replace
+      # the instance (wiping n8n's docker volumes). Bump deliberately.
+      ImageId: ami-0ee3117be51432f2a   # al2023-ami-2023.12.20261013.0-kernel-6.18-arm64
       InstanceType: t4g.small
       SubnetId: !Ref PublicSubnet
       SecurityGroupIds: [!GetAtt N8nSecurityGroup.GroupId]

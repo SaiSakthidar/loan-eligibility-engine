@@ -122,3 +122,15 @@ def test_reupload_after_failure_clears_old_errors(conn):  # Review Focus #5
                                  "uploads/00000000-0000-4000-8000-000000000009.csv"])
 def test_unknown_keys_are_ignored(conn, key):
     assert ingest_object(conn, FakeS3({}), "bkt", key, NO_WEBHOOK) == "ignored"
+
+
+def test_nul_bytes_reject_rows_instead_of_poisoning_the_batch(conn):  # Final review #1
+    data = (HEADER + "u1,As\x00ha,a@example.com,50000,720,Salaried,30\n"
+            "u2,Bad\x00,b@example.com,40000,1000,Salaried,29\n"
+            "u3,Ravi,r@example.com,38000,765,Business,36\n").encode()
+    batch, s3 = staged(conn, data)
+    assert ingest_object(conn, s3, "bkt", batch.s3_key, NO_WEBHOOK) == "deferred"
+    got = batches.get(conn, batch.batch_id)
+    assert (got.status, got.rows_valid, got.rows_rejected) == ("ingested", 1, 2)
+    assert conn.execute("SELECT count(*) FROM ingest_errors WHERE reason = 'value contains a NUL byte'"
+                        ).fetchone() == (2,)

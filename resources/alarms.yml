@@ -1,8 +1,6 @@
 Resources:
-  AlertsTopic:
+  AlertsTopic:   # unencrypted on purpose: CloudWatch alarms cannot publish to alias/aws/sns topics
     Type: AWS::SNS::Topic
-    Properties:
-      KmsMasterKeyId: alias/aws/sns
   IngestDlqAlarm:
     Type: AWS::CloudWatch::Alarm
     Properties:

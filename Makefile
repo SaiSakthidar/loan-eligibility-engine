@@ -18,6 +18,7 @@ test-db-down:
 
 test: test-db-up
 	TEST_ADMIN_URL=$(TEST_ADMIN_URL) $(PY) -m pytest
+	node --test tests/ui
 
 test-unit:
 	$(PY) -m pytest -m "not db"

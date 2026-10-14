@@ -10,17 +10,30 @@ async function sha256Hex(file) {
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+// Build DOM nodes with textContent: rejection reasons echo CSV values, so never use innerHTML.
+function el(tag, text, className = "") {
+  const node = document.createElement(tag);
+  node.textContent = text;
+  node.className = className;
+  return node;
+}
+
 function render(batch) {
   const failed = batch.status === "failed";
   const idx = STATES.indexOf(batch.status);
-  $("states").innerHTML = STATES.map((s, i) => {
-    const cls = failed ? "" : i < idx ? "done" : i === idx ? "current" : "";
-    return `<li class="${cls}">${s}</li>`;
-  }).join("") + (failed ? `<li class="failed">failed</li>` : "");
+  const pills = STATES.map((s, i) =>
+    el("li", s, failed ? "" : i < idx ? "done" : i === idx ? "current" : ""));
+  if (failed) pills.push(el("li", "failed", "failed"));
+  $("states").replaceChildren(...pills);
+
   const rows = [["Rows", batch.rows_total], ["Valid", batch.rows_valid], ["Rejected", batch.rows_rejected]];
-  $("counts").innerHTML = rows.map(([k, v]) => `<tr><td>${k}</td><td>${v ?? "—"}</td></tr>`).join("");
-  $("rejections").innerHTML = (batch.top_rejections || [])
-    .map((r) => `<li>${r.count} × ${r.reason}</li>`).join("");
+  $("counts").replaceChildren(...rows.map(([k, v]) => {
+    const tr = document.createElement("tr");
+    tr.append(el("td", k), el("td", String(v ?? "—")));
+    return tr;
+  }));
+  $("rejections").replaceChildren(
+    ...(batch.top_rejections || []).map((r) => el("li", `${r.count} × ${r.reason}`)));
   $("error").textContent = batch.error || "";
 }
 

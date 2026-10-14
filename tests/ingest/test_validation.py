@@ -82,3 +82,9 @@ def test_missing_columns_reports_required_only():
                             "employment_status", "age"]) == []
     assert missing_columns(None) == [
         "user_id", "email", "monthly_income", "credit_score", "employment_status", "age"]
+
+
+def test_nul_byte_in_any_value_is_rejected():  # Final review #1: NUL breaks COPY → DLQ
+    with pytest.raises(RowError) as exc:
+        validate_row({**GOOD, "name": "As\x00ha"})
+    assert str(exc.value) == "value contains a NUL byte"

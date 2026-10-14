@@ -23,4 +23,4 @@ Resources:
       PubliclyAccessible: false
       MultiAZ: false
       BackupRetentionPeriod: 1
-      AutoMinorVersionUpgrade: true
+      AutoMinorVersionUpgrade: false   # pinned EngineVersion + auto upgrades breaks later stack updates

@@ -55,6 +55,8 @@ def normalize_employment(raw: str) -> str | None:
 
 def validate_row(raw: Mapping[str | None, str | None]) -> UserRow:
     row = {k.strip().lower(): (v or "").strip() for k, v in raw.items() if isinstance(k, str)}
+    if any("\x00" in v for v in row.values()):
+        raise RowError("value contains a NUL byte")  # Postgres text/JSONB cannot store NUL
 
     user_id = row.get("user_id", "")
     if not user_id:

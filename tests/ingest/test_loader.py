@@ -58,3 +58,13 @@ def test_record_errors_stores_raw_and_reason(conn):
 def test_load_outside_transaction_is_rejected(conn):
     with pytest.raises(RuntimeError, match="inside conn.transaction"):
         load_users(conn, make_batch(conn), [])
+
+
+def test_cluster_size_shrinks_when_a_user_changes_email(conn):  # Final review #3
+    b1, b2 = make_batch(conn, "e" * 64), make_batch(conn, "f" * 64)
+    with conn.transaction():
+        load_users(conn, b1, [(2, user("c1", email="same@x.com")), (3, user("c2", email="same@x.com"))])
+    with conn.transaction():
+        load_users(conn, b2, [(2, user("c2", email="other@x.com"))])
+    sizes = dict(conn.execute("SELECT user_id, identity_cluster_size FROM users").fetchall())
+    assert sizes == {"c1": 1, "c2": 1}
