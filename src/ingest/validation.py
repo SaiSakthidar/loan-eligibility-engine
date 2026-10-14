@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 
 REQUIRED_COLUMNS = ("user_id", "email", "monthly_income", "credit_score", "employment_status", "age")
-MAX_INCOME = Decimal("10000000")
+MAX_INCOME = Decimal(10000000)
 MAX_USER_ID = 64
 MAX_NAME = 200
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")

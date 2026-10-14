@@ -15,7 +15,7 @@ class TrickleBody:
 
 
 def test_digest_covers_every_byte_and_rows_parse():
-    data = "user_id,name\r\nu1,Asha\r\nu2,Ravi\r\n".encode()
+    data = b"user_id,name\r\nu1,Asha\r\nu2,Ravi\r\n"
     reader = HashingReader(TrickleBody(data))
     rows = list(open_csv(reader))
     assert [r["user_id"] for r in rows] == ["u1", "u2"]

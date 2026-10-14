@@ -80,5 +80,5 @@ def test_missing_columns_reports_required_only():
         "monthly_income", "credit_score", "employment_status", "age"]
     assert missing_columns([" User_ID", "EMAIL", "monthly_income", "credit_score",
                             "employment_status", "age"]) == []
-    assert missing_columns(None) == list(
-        ("user_id", "email", "monthly_income", "credit_score", "employment_status", "age"))
+    assert missing_columns(None) == [
+        "user_id", "email", "monthly_income", "credit_score", "employment_status", "age"]

@@ -346,7 +346,7 @@ This is the n8n **Error Workflow** set on A, B, C and S. It marks the related ba
 1. **SES credentials in n8n.** ✅ **Resolved (2026-10-15):** the project allows IAM users. `clickpe-n8n-ses` has an inline send-only policy (`ses:SendEmail` and `ses:SendRawEmail` on `arn:aws:ses:ap-southeast-2:380142014528:identity/*`). Its keys are in SSM at `/clickpe/dev/n8n/ses_access_key_id` and `/clickpe/dev/n8n/ses_secret_access_key`. Plan 4 uses n8n's native AWS SES node; the send-email Lambda fallback isn't needed. Alerts and SES test inbox: `testmailsaisk@gmail.com`.
 2. **Gemini free-tier limits and model names** may have changed. Confirm them in Phase 1. Our design needs only about 50–100 calls a day, plus cached embeddings.
 3. **NBFC crawlability.** Bajaj returned 404 at the guessed URL, and Tata Capital is untested. Sitemap discovery should find working URLs; otherwise, use seed rows for the NBFC product.
-4. **n8n's "Instance started" trigger.** Check that it exists in the current n8n version. The 15-minute schedule is the fallback either way.
+4. **n8n's "Instance started" trigger.** ✅ **Resolved (2026-10-15):** n8n 2.43.5's `n8nTrigger` node has the event **"Instance Started"** (`init`), alongside `activate` and `update`. Workflow S uses it, with the 15-minute schedule kept as a safety net.
 5. **Mapping CSV employment to SEP/SENP** is an assumption, stated in the README.
 6. **Class-level ranking:** offers are ranked using the class's minimum income, while each user gets their own exact amounts. Ranking could differ slightly when product caps cut in. This is accepted and documented.
 7. **The first RDS deploy takes 10–15 minutes.** Later Lambda changes can use `serverless deploy function`.

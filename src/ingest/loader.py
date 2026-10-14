@@ -58,7 +58,7 @@ def record_errors(conn: psycopg.Connection, batch_id: UUID,
                   errors: Sequence[tuple[int, dict, str]]) -> None:
     if not errors:
         return
-    with conn.cursor() as cur:
-        with cur.copy("COPY ingest_errors (batch_id, row_num, raw, reason) FROM STDIN") as copy:
-            for row_num, raw, reason in errors:
-                copy.write_row((batch_id, row_num, Jsonb(raw), reason))
+    with conn.cursor() as cur, cur.copy(
+            "COPY ingest_errors (batch_id, row_num, raw, reason) FROM STDIN") as copy:
+        for row_num, raw, reason in errors:
+            copy.write_row((batch_id, row_num, Jsonb(raw), reason))

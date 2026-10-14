@@ -91,8 +91,8 @@ def test_permanent_errors_fail_the_batch(conn, data, reason):
 
 
 def test_header_variants_and_extra_columns_ingest(conn):  # Review Focus #2
-    data = (" User_ID,NAME,Email,Monthly_Income,Credit_Score ,employment_status,age,city\n"
-            "u1,Asha,a@example.com,50000,720,Salaried,30,Pune\n").encode()
+    data = (b" User_ID,NAME,Email,Monthly_Income,Credit_Score ,employment_status,age,city\n"
+            b"u1,Asha,a@example.com,50000,720,Salaried,30,Pune\n")
     batch, s3 = staged(conn, data)
     assert ingest_object(conn, s3, "bkt", batch.s3_key, NO_WEBHOOK) == "deferred"
     assert conn.execute("SELECT user_id FROM users").fetchone() == ("u1",)
