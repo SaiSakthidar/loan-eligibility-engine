@@ -62,7 +62,7 @@ This is the ClickPe Engineering Intern assignment, due within 72 hours. The syst
   - RDS has `DeletionPolicy: Snapshot`.
 - **n8n:** `docker-compose.yml` runs n8n plus its own Postgres for n8n state, on EC2. UserData installs Docker and runs `docker compose up -d`. The env sets `NODE_FUNCTION_ALLOW_BUILTIN=crypto`, which the HMAC check needs.
 - **Database logic:** versioned SQL migrations plus **named SQL functions**: `compile_product_masks()`, `assign_user_classes()`, `diff_class_eligibility()`, `fan_out_matches()`, `compute_unlock_paths()`. Each n8n Postgres node calls one clearly named function.
-- **UI:** a single static `index.html` with vanilla JS. It handles upload, the live pipeline view, and an email preview of the sample.
+- **UI:** a single static `index.html` with vanilla JS. It handles upload, the live pipeline view, and an email preview of the sample. It's served over **HTTPS by CloudFront with OAC** from a private S3 bucket, because the browser's `crypto.subtle` hashing only works in secure contexts.
 
 ## 2. Architecture
 ```
@@ -265,8 +265,8 @@ This is the n8n **Error Workflow** set on A, B, C and S. It marks the related ba
 
 ## 8. Security and Cost
 - **Network:** the RDS SG accepts 5432 only from the Lambda SG and the n8n SG. The n8n SG allows 5678 only from the Lambda SG, plus SSM. The n8n UI is not public.
-- **Secrets:** SSM SecureStrings for the HMAC secret, the Gemini key, and the n8n encryption key. The RDS password is RDS's managed secret. Nothing secret lives in the repo.
-- **IAM:** one least-privilege role per Lambda. The SES credential is limited to `ses:SendEmail` and `ses:SendRawEmail` on the verified identities.
+- **Secrets:** SSM SecureStrings, created once with `make secrets`. Lambdas in the VPC have no route to the SSM or Secrets Manager APIs (no NAT), so Serverless **resolves the secrets at deploy time** into Lambda environment variables, which are encrypted at rest with KMS. RDS reads its master password through a CloudFormation `{{resolve:ssm-secure:…}}` dynamic reference. The n8n EC2 instance reads its secrets from SSM at boot, since it has internet access. Nothing secret lives in the repo.
+- **IAM:** one shared, tightly scoped Lambda role (S3 on `uploads/*` only, plus the VPC ENI permissions). Per-function roles aren't built into Serverless v4, and the usual plugin isn't verified on v4, so the README documents this. The SES credential is limited to `ses:SendEmail` and `ses:SendRawEmail` on the verified identities.
 - **Abuse protection:** HTTP API throttling, CORS, presigned POST limits. Auth is out of scope, and the README states the risk.
 - **Cost:**
   - Covered by the free tier: RDS micro, Lambda, SQS, S3, API Gateway, SES.
