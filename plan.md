@@ -268,10 +268,13 @@ This is the n8n **Error Workflow** set on A, B, C and S. It marks the related ba
 - **Secrets:** SSM SecureStrings, created once with `make secrets`. Lambdas in the VPC have no route to the SSM or Secrets Manager APIs (no NAT), so Serverless **resolves the secrets at deploy time** into Lambda environment variables, which are encrypted at rest with KMS. RDS reads its master password through a CloudFormation `{{resolve:ssm-secure:…}}` dynamic reference. The n8n EC2 instance reads its secrets from SSM at boot, since it has internet access. Nothing secret lives in the repo.
 - **IAM:** one shared, tightly scoped Lambda role (S3 on `uploads/*` only, plus the VPC ENI permissions). Per-function roles aren't built into Serverless v4, and the usual plugin isn't verified on v4, so the README documents this. The SES credential is limited to `ses:SendEmail` and `ses:SendRawEmail` on the verified identities.
 - **Abuse protection:** HTTP API throttling, CORS, presigned POST limits. Auth is out of scope, and the README states the risk.
-- **Cost:**
-  - Covered by the free tier: RDS micro, Lambda, SQS, S3, API Gateway, SES.
-  - Paid from credits: EC2 `t4g.small` plus its public IPv4 address, about $15/month if it ran 24/7. The **EventBridge Scheduler window** keeps it running about 4–6 hours a day.
-  - The README includes a cost table.
+- **Cost** (live AWS list prices for ap-southeast-2, checked 2026-10-15). The project is on the new FREE plan: there are **no per-service free-tier allowances**, and usage is paid from credits ($140 remaining).
+  - RDS `db.t4g.micro`: $0.025/hr, about $18.25/month, plus 20 GB gp3 at $2.76.
+  - EC2 `t4g.small`: $0.0212/hr, about $15.48/month, plus EBS at $1.92 and a public IPv4 address at $3.65.
+  - Lambda, SQS, SNS, CloudFront, the HTTP API, S3, logs and SSM come to a few cents in total.
+  - **Total about $42/month if everything runs 24/7, or about $17 if both servers are stopped when idle.** The assignment window (about 3 days) costs roughly $4–5.
+  - The **EventBridge Scheduler window** stops EC2 outside the crawl and demo hours. After submitting, run `serverless remove`; the RDS snapshot is kept.
+  - The README includes this cost table.
 
 ## 9. Scope
 **In:** everything in §2–§8, plus:
