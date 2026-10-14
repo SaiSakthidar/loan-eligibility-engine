@@ -5,7 +5,7 @@ VENV ?= .venv
 PY := $(VENV)/bin/python
 TEST_ADMIN_URL ?= postgresql://test:test@localhost:55432/postgres
 
-.PHONY: venv test test-unit test-db-up test-db-down lint
+.PHONY: venv test test-unit test-db-up test-db-down lint synth
 
 venv:
 	python3.12 -m venv $(VENV) && $(VENV)/bin/pip install -q -r requirements-dev.txt
@@ -24,3 +24,6 @@ test-unit:
 
 lint:
 	$(VENV)/bin/ruff check src scripts tests
+
+synth:
+	$(PY) scripts/synth.py --rows 100000 --out synthetic/users_100k.csv
