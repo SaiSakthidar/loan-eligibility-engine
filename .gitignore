@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.coverage
+
+# Serverless / Node
+.serverless/
+node_modules/
+
+# Secrets & local env
+.env
+.env.*
+!.env.example
+*.pem
+
+# Local data / artifacts
+synthetic/*.csv
+previews/
+*.log
+
+# Assignment brief (not part of the deliverable)
+The Loan Eligibility Engine (Engineering Intern).pdf
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/
