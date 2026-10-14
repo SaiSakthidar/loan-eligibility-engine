@@ -1,0 +1,26 @@
+{
+  "name": "scratch – db check",
+  "nodes": [
+    {
+      "parameters": {},
+      "name": "Run check",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [0, 0]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT b.filename,\n       b.status,\n       b.rows_total,\n       b.rows_valid,\n       b.rows_rejected,\n       b.webhook_sent_at IS NOT NULL AS webhook_sent,\n       (SELECT count(*) FROM users u WHERE u.last_batch_id = b.batch_id) AS users_loaded,\n       (SELECT count(*) FROM users) AS users_total\n  FROM upload_batches b\n ORDER BY b.created_at;",
+        "options": {}
+      },
+      "name": "Batches in RDS",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [260, 0],
+      "credentials": { "postgres": { "id": "", "name": "RDS loans" } }
+    }
+  ],
+  "connections": { "Run check": { "main": [[{ "node": "Batches in RDS", "type": "main", "index": 0 }]] } },
+  "settings": {}
+}
