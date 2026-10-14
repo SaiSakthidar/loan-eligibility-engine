@@ -3,6 +3,7 @@ const STATES = ["pending", "processing", "ingested", "matching", "matched", "not
 const TERMINAL = new Set(["notified", "failed"]);
 const $ = (id) => document.getElementById(id);
 const api = (path) => `${window.API_BASE.replace(/\/$/, "")}${path}`;
+let activeBatch = null; // only the latest upload may poll and render
 
 async function sha256Hex(file) {
   const digest = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
@@ -24,10 +25,12 @@ function render(batch) {
 }
 
 async function poll(batchId) {
+  activeBatch = batchId;
   const started = Date.now();
-  while (Date.now() - started < 10 * 60 * 1000) {
+  while (activeBatch === batchId && Date.now() - started < 10 * 60 * 1000) {
     const res = await fetch(api(`/status/${batchId}`));
     const batch = await res.json();
+    if (activeBatch !== batchId) return; // a newer upload took over while we waited
     if (!res.ok) throw new Error(batch.error || `status ${res.status}`);
     render(batch);
     if (TERMINAL.has(batch.status)) return;
@@ -36,6 +39,7 @@ async function poll(batchId) {
 }
 
 async function upload(file) {
+  activeBatch = null; // stop any previous poll before starting a new upload
   $("error").textContent = "";
   $("message").textContent = "Hashing…";
   const sha256 = await sha256Hex(file);
