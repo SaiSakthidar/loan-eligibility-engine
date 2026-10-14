@@ -1,0 +1,2 @@
+psycopg[binary]>=3.2,<3.3
+aws-lambda-powertools>=3.0,<4
