@@ -26,3 +26,11 @@ def test_bit_index_is_unique_and_bounded(conn):
     with pytest.raises(psycopg.errors.CheckViolation):
         conn.execute("INSERT INTO loan_products (lender_id, source_id, segment, product_name, bit_index, criteria_confidence, content_hash) "
                      "SELECT lender_id, source_id, 'salaried', 'PL', 64, 'stated', 'h' FROM crawl_sources")
+
+
+def test_reset_migration_clears_crawl_results_but_keeps_sources(conn):
+    from src.common.migrations import MIGRATIONS_DIR
+    conn.execute((MIGRATIONS_DIR / "003_seed_sources.sql").read_text())
+    conn.execute("""INSERT INTO crawl_pages (source_id, outcome) SELECT source_id, 'parsed' FROM crawl_sources LIMIT 1""")
+    conn.execute((MIGRATIONS_DIR / "006_reset_broken_crawl_run.sql").read_text())
+    assert conn.execute("SELECT (SELECT count(*) FROM crawl_pages), (SELECT count(*) FROM crawl_sources)").fetchone() == (0, 10)
