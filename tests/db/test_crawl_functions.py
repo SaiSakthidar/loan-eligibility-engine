@@ -154,3 +154,11 @@ def test_failed_fetch_does_not_count_as_seen(seeded):
     seeded.execute("SELECT pg_sleep(1.1)")
     call(seeded, "record_fetch", {"source_id": sid, "http_status": 503, "outcome": "error", "content_hash": None, "stats": {}})
     assert len(call(seeded, "finish_crawl_run", {"run_started": start.isoformat()})["missed"]) == 1
+
+
+def test_new_quote_wording_with_same_values_is_not_a_new_version(seeded):
+    # Live run #10: Gemini quoted a different sentence for identical values → spurious version.
+    sid = source_id(seeded, "hdfc")
+    call(seeded, "upsert_product_variants", {"source_id": sid, "url": "u", "variants": [variant()], "criteria": []})
+    reworded = variant(); reworded["fields"]["credit_min"]["quotes"] = ["a different sentence saying 720"]
+    assert call(seeded, "upsert_product_variants", {"source_id": sid, "url": "u", "variants": [reworded], "criteria": []})["unchanged"] == 1

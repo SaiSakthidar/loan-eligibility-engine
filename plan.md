@@ -203,6 +203,21 @@ Triggers: **Schedule** (daily, inside the EC2 window) and a **Manual** trigger.
 13. **Score source quality:** per source, record freshness, field coverage, the share of fields extracted by each method, and the number of conflicts. These go into the README.
 14. **Hand off:** if any product's eligibility or pricing fields changed, start **Execute Workflow B** with `{mode: 'product_delta', product_ids}`.
 
+> **Live results (Plan 2, 2026-10-15)**
+> - **Run #7 (first full run):**
+>   - 4 rate pages saved (BankBazaar → HDFC, ICICI, Axis; IIFL, Aditya Birla and Poonawalla from their own pages).
+>   - 8 product variants: HDFC salaried · ICICI salaried + self-employed · Axis · IIFL salaried + self-employed · Aditya Birla · Poonawalla.
+>   - IIFL had 4 conflicts. The primary Gemini returned **429**, the **lite fallback** answered, and **4 of 4** resolutions were accepted after verification (self-employed age 25+, maturity 65, matching the page).
+> - **Run #8 (unchanged content):** 10 of 10 sources skipped, with **0 embeddings, 0 Gemini calls, 0 writes**. 18 s against 81 s.
+> - **Run #10 (IIFL forced to look changed):** Gemini primary 200 OK in 20.6 s, 5,272 tokens (served as `gemini-3.6-flash`), 4 of 4 verified resolutions.
+> - **Bugs found live and fixed (each covered by a test):**
+>   - The HTTP body is in n8n's `data` field, not `body`.
+>   - n8n 2.x's Code sandbox has no `URL` or `structuredClone`.
+>   - `Finish run` executed once per source; now `executeOnce`.
+>   - Unchanged pages counted products as missed (migration 007).
+>   - Quote wording changed the product hash (migration 008).
+>   - Credential and workflow IDs are bound only in deploy builds.
+
 ### Workflow B: User–Loan Matching (bitmask cohorts)
 Triggers: **Webhook** `POST /webhook/match` (responds 202 immediately) **or** an **Execute Workflow Trigger** (called from A or S).
 1. **Verify the request (webhook path):** a Code node checks the HMAC over `timestamp + body`, and that the timestamp is less than 5 minutes old.
@@ -385,7 +400,7 @@ This is the n8n **Error Workflow** set on A, B, C and S. It marks the related ba
 1. ✅ Architecture.
 2. ✅ Data model, updated for the consolidated picks.
 3. ✅ Ingestion flow and error handling.
-4. ⏳ The n8n workflows, rewritten for bitmask matching, the Workflow A ideas, and C picks #1 and #4. **Needs your review.**
+4. ⏳ The n8n workflows. **Workflow A is built and live (Plan 2).** B, C, S and E follow in Plans 3–5.
 5. ⏳ Testing and the demo plan. **New, needs your review.**
 
 Next: once §5 and §10 are approved, write the step-by-step implementation plan.
