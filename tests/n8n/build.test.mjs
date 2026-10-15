@@ -42,3 +42,30 @@ test("every node has a deliberate, unique canvas position", () => {
   assert.equal(new Set(spots).size, spots.length, "two nodes overlap");
   assert.ok(wf.nodes.every((n) => n.position[1] !== 5 * 180), "a node fell back to the default spot");
 });
+
+// Runs a generated Code node's jsCode the way n8n does: $json is the previous node's output, $() resolves paired items.
+import vm from "node:vm";
+import { createRequire } from "node:module";
+import { fixture } from "./helpers.mjs";
+const nodeRequire = createRequire(import.meta.url);
+function runCodeNode(name, $json, refs) {
+  const node = workflowObject().nodes.find((n) => n.name === name);
+  const ctx = { require: nodeRequire, URL, structuredClone, $json,  // globals n8n's Code sandbox provides
+                $: (ref) => ({ item: { json: refs[ref] }, first: () => ({ json: refs[ref] }) }) };
+  return vm.runInNewContext(`(function(){${node.parameters.jsCode}})()`, ctx).json;
+}
+// n8n HTTP Request v4 with fullResponse + responseFormat "text" puts the body under `data` (HttpRequestV3.node.js:764).
+const n8nText = (statusCode, text, headers = {}) => ({ statusCode, headers, statusMessage: "OK", data: text });
+const SOURCE = { source_id: 2, lender_id: 1, kind: "lender_eligibility", url: "https://www.hdfc.bank.in/personal-loan/eligibility-criteria",
+                 content_hash: null, lender_name: "HDFC Bank" };
+
+test("Check robots reads n8n's text response shape and honours Disallow", () => {
+  const out = runCodeNode("Check robots", n8nText(200, "User-agent: *\nDisallow: /personal-loan/"), { "Each source": SOURCE });
+  assert.equal(out.allowed, false);
+});
+
+test("Analyse page reads n8n's text response shape (real HDFC page)", () => {
+  const out = runCodeNode("Analyse page", n8nText(200, fixture("hdfc"), { etag: "W/1" }), { "Each source": SOURCE });
+  assert.equal(out.action, "eligibility");
+  assert.equal(out.analysis.compiled.variants[0].fields.credit_min.value, 720);
+});

@@ -13,6 +13,9 @@ const record = (source, response, outcome, hash = null, stats = {}) => ({
   content_hash: hash, stats,
 });
 
+// n8n's HTTP Request node (fullResponse + text) stores the body under `data` (outputPropertyName), not `body`.
+const responseOf = (json) => ({ statusCode: json.statusCode, headers: json.headers || {}, body: json.data ?? json.body ?? "" });
+
 function checkRobots(source, robotsText) {
   const allowed = isAllowed(robotsText, source.url);
   return allowed ? { ...source, allowed } : { ...source, allowed, record: record(source, null, "robots_disallowed") };
@@ -87,5 +90,5 @@ function finalizeProducts(a, geminiResponse) {
   };
 }
 
-module.exports = { checkRobots, analysePage, needsEmbeddings, embedRequest, attachMeaning, needsGemini,
+module.exports = { responseOf, checkRobots, analysePage, needsEmbeddings, embedRequest, attachMeaning, needsGemini,
                    geminiRequest, finalizeProducts };
