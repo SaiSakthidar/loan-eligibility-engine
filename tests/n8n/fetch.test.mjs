@@ -47,3 +47,12 @@ test("responses map to actions; redirects are never followed", () => {
 test("user agent identifies the bot and links the repo", () => {
   assert.match(USER_AGENT, /^ClickPeLoanEngineBot\/1\.0 \(\+https:\/\/github\.com\//);
 });
+
+test("url helpers work without the URL global (n8n's sandbox lacks it)", () => {
+  const { pathOf, resolveUrl } = lib("fetch");
+  assert.equal(pathOf("https://x.com/loans/pl?x=1#frag"), "/loans/pl?x=1");
+  assert.equal(pathOf("https://x.com"), "/");
+  assert.equal(resolveUrl("/en/new.html", "https://www.kotak.com/en/a/b.html"), "https://www.kotak.com/en/new.html");
+  assert.equal(resolveUrl("https://other.in/p", "https://x.com/a"), "https://other.in/p");
+  assert.equal(resolveUrl("c.html", "https://x.com/a/b.html"), "https://x.com/a/c.html");
+});

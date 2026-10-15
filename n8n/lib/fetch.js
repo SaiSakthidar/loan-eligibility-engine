@@ -23,6 +23,21 @@ function robotsGroups(txt) {
   return groups;
 }
 
+// n8n 2.x's Code sandbox has no `URL` global, so URLs are handled with these small pure helpers.
+const ORIGIN = /^([a-z][a-z0-9+.-]*:\/\/[^/?#]+)/i;
+function pathOf(url) {
+  const rest = String(url).replace(ORIGIN, "").replace(/#.*$/, "");
+  return rest.startsWith("/") ? rest : "/" + rest;
+}
+function resolveUrl(location, base) {
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(location)) return location;
+  const origin = (String(base).match(ORIGIN) || [""])[0];
+  if (location.startsWith("//")) return origin.split(":")[0] + ":" + location;
+  if (location.startsWith("/")) return origin + location;
+  const dir = pathOf(base).replace(/[?#].*$/, "").replace(/[^/]*$/, "");
+  return origin + dir + location;
+}
+
 function patternToRegex(path) {
   const escaped = path.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*");
   return new RegExp("^" + (escaped.endsWith("\\$") ? escaped.slice(0, -2) + "$" : escaped));
@@ -34,7 +49,7 @@ function isAllowed(robotsTxt, url, agent = USER_AGENT) {
   const group = groups.find((g) => g.agents.some((a) => a !== "*" && token.startsWith(a)))
              || groups.find((g) => g.agents.includes("*"));
   if (!group) return true;
-  const u = new URL(url), target = u.pathname + u.search;
+  const target = pathOf(url);
   let best = null;
   for (const r of group.rules) {
     if (r.path === "") continue;                       // "Disallow:" with no path allows everything
@@ -51,9 +66,9 @@ function readResponse(source, response) {
   const headers = Object.fromEntries(Object.entries(response.headers || {}).map(([k, v]) => [k.toLowerCase(), v]));
   if (status === 304) return { action: "not_modified" };
   if (status >= 300 && status < 400 && headers.location) {
-    return { action: "moved", location: new URL(headers.location, source.url).toString() };
+    return { action: "moved", location: resolveUrl(headers.location, source.url) };
   }
   return status >= 200 && status < 300 ? { action: "ok" } : { action: "error" };
 }
 
-module.exports = { USER_AGENT, isAllowed, contentHash, readResponse };
+module.exports = { USER_AGENT, isAllowed, contentHash, readResponse, pathOf, resolveUrl };

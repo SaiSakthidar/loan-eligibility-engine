@@ -39,7 +39,7 @@ function parseResolutions(response) {
 
 function applyResolution(compiled, conflicts, response, pageText) {
   const page = norm(pageText);
-  const variants = structuredClone(compiled.variants);
+  const variants = JSON.parse(JSON.stringify(compiled.variants));   // n8n sandbox: avoid newer globals
   const rejected = [];
   let accepted = 0;
   for (const r of parseResolutions(response)) {

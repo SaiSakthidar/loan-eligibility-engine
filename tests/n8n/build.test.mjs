@@ -50,7 +50,8 @@ import { fixture } from "./helpers.mjs";
 const nodeRequire = createRequire(import.meta.url);
 function runCodeNode(name, $json, refs) {
   const node = workflowObject().nodes.find((n) => n.name === name);
-  const ctx = { require: nodeRequire, URL, structuredClone, $json,  // globals n8n's Code sandbox provides
+  // Mirrors n8n 2.x's task-runner sandbox: NO `URL` global (verified live: "URL is not defined").
+  const ctx = { require: nodeRequire, $json,
                 $: (ref) => ({ item: { json: refs[ref] }, first: () => ({ json: refs[ref] }) }) };
   return vm.runInNewContext(`(function(){${node.parameters.jsCode}})()`, ctx).json;
 }
