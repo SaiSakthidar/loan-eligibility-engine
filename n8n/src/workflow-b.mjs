@@ -6,7 +6,7 @@ const LAYOUT = {
   "Signature ok?": [3, 0], "Ignored (bad signature)": [4, -1], "Input from webhook": [4, 0], "Input from Workflow A": [4, 2],
   "Start run": [5, 1], "Run started?": [6, 1], "Skipped (nothing to do)": [7, 2], "Compile masks": [7, 1],
   "Assign classes": [8, 1], "Class eligibility": [9, 1], "Rank offers": [10, 1], "Fan out matches": [11, 1],
-  "Finish run": [12, 1], "Notify users (Plan 4)": [13, 1],
+  "Finish run": [12, 1], "Run Workflow C (notify)": [13, 1],
 };
 const pos = (name) => { const [c, r] = LAYOUT[name] ?? [0, 5]; return [c * GRID.x, r * GRID.y]; };
 const node = (name, type, typeVersion, parameters, extra = {}) =>
@@ -50,7 +50,9 @@ export function workflowB({ ids = {} } = {}) {
     pg("Rank offers", "rank_class_offers", "o", `{ run_id: ${RUN}, compilation_id: ${CID} }`),
     pg("Fan out matches", "fan_out_matches", "f", `{ run_id: ${RUN}, compilation_id: ${CID} }`),
     pg("Finish run", "finish_match_run", "m", `{ run_id: ${RUN}, batch_id: ${BATCH} }`),
-    node("Notify users (Plan 4)", "n8n-nodes-base.noOp", 1, {}),
+    node("Run Workflow C (notify)", "n8n-nodes-base.executeWorkflow", 1.2, {
+      source: "database", workflowId: { __rl: true, mode: "id", value: ids.workflowC || "" },
+      options: { waitForSubWorkflow: false } }),
   ];
   const edges = [
     ["Webhook /match", "Read signed request"], ["Read signed request", "Verify signature"], ["Verify signature", "Signature ok?"],
@@ -58,7 +60,7 @@ export function workflowB({ ids = {} } = {}) {
     ["Called by Workflow A", "Input from Workflow A"], ["Input from webhook", "Start run"], ["Input from Workflow A", "Start run"],
     ["Start run", "Run started?"], ["Run started?", "Compile masks", 0], ["Run started?", "Skipped (nothing to do)", 1],
     ["Compile masks", "Assign classes"], ["Assign classes", "Class eligibility"], ["Class eligibility", "Rank offers"],
-    ["Rank offers", "Fan out matches"], ["Fan out matches", "Finish run"], ["Finish run", "Notify users (Plan 4)"],
+    ["Rank offers", "Fan out matches"], ["Fan out matches", "Finish run"], ["Finish run", "Run Workflow C (notify)"],
   ];
   const connections = {};
   for (const [from, to, out = 0] of edges) {

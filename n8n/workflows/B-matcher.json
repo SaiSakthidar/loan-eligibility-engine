@@ -348,15 +348,25 @@
       }
     },
     {
-      "id": "notify-users-plan-4-",
-      "name": "Notify users (Plan 4)",
-      "type": "n8n-nodes-base.noOp",
-      "typeVersion": 1,
+      "id": "run-workflow-c-notify-",
+      "name": "Run Workflow C (notify)",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
       "position": [
         3250,
         190
       ],
-      "parameters": {}
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": ""
+        },
+        "options": {
+          "waitForSubWorkflow": false
+        }
+      }
     }
   ],
   "connections": {
@@ -532,7 +542,7 @@
       "main": [
         [
           {
-            "node": "Notify users (Plan 4)",
+            "node": "Run Workflow C (notify)",
             "type": "main",
             "index": 0
           }
