@@ -11,7 +11,7 @@ export function inlineLibs(names) {
     .replace(/^module\.exports = [\s\S]*?;\s*$/gm, "")).join("\n");
 }
 
-export const workflowObject = () => workflowA({ inline: inlineLibs });
+export const workflowObject = (ids = {}) => workflowA({ inline: inlineLibs, ids });
 
 export function build() {
   const wf = workflowObject();
@@ -20,4 +20,13 @@ export function build() {
   return wf;
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) { build(); console.log("wrote n8n/workflows/A-crawler.json"); }
+// `node scripts/build_workflows.mjs --deploy OUT.json` binds ids from N8N_WORKFLOW_A_ID / N8N_CRED_POSTGRES_ID /
+// N8N_CRED_GEMINI_ID for an in-place CLI import. The committed file is always the generic build.
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const deployIdx = process.argv.indexOf("--deploy");
+  if (deployIdx > 0) {
+    const ids = { workflow: process.env.N8N_WORKFLOW_A_ID, postgres: process.env.N8N_CRED_POSTGRES_ID, gemini: process.env.N8N_CRED_GEMINI_ID };
+    writeFileSync(process.argv[deployIdx + 1], JSON.stringify(workflowObject(ids), null, 2) + "\n");
+    console.log(`wrote deploy build ${process.argv[deployIdx + 1]}`);
+  } else { build(); console.log("wrote n8n/workflows/A-crawler.json"); }
+}

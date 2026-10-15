@@ -69,3 +69,14 @@ test("Analyse page reads n8n's text response shape (real HDFC page)", () => {
   assert.equal(out.action, "eligibility");
   assert.equal(out.analysis.compiled.variants[0].fields.credit_min.value, 720);
 });
+
+test("deploy builds can bind instance-specific workflow and credential ids; committed builds stay generic", async () => {
+  const { workflowA } = await import("../../n8n/src/workflow-a.mjs");
+  const generic = workflowObject();
+  assert.equal(generic.id, undefined);
+  assert.equal(generic.nodes.find((n) => n.name === "Load sources").credentials.postgres.id, "");
+  const bound = workflowA({ inline: () => "", ids: { workflow: "wf1", postgres: "pg1", gemini: "gm1" } });
+  assert.equal(bound.id, "wf1");
+  assert.equal(bound.nodes.find((n) => n.name === "Load sources").credentials.postgres.id, "pg1");
+  assert.equal(bound.nodes.find((n) => n.name === "Resolve with Gemini").credentials.httpHeaderAuth.id, "gm1");
+});

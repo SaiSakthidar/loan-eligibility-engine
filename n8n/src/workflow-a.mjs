@@ -1,7 +1,8 @@
 // Workflow A — Product Discovery. Node graph only; all logic is in n8n/lib (inlined at build time).
 const LIBS = ["html", "fetch", "rates", "criteria", "compile", "semantic", "gemini", "pipeline"];
-const PG = { postgres: { id: "", name: "RDS loans" } };
-const GEMINI = { httpHeaderAuth: { id: "", name: "Gemini API key" } };
+// Credentials are referenced by name; deploy builds may also bind instance-specific ids (never committed).
+let PG = { postgres: { id: "", name: "RDS loans" } };
+let GEMINI = { httpHeaderAuth: { id: "", name: "Gemini API key" } };
 const API = "https://generativelanguage.googleapis.com/v1beta/models";
 // Readable layout for the canvas: [column, row] in grid units (row 0 = main path; +rows = side branches).
 const GRID = { x: 240, y: 180 };
@@ -35,7 +36,9 @@ const route = (values) => ({ rules: { values: values.map((v) => ({ conditions: {
   conditions: [{ id: v, leftValue: "={{ $json.action }}", rightValue: v, operator: { type: "string", operation: "equals" } }], combinator: "and" },
   renameOutput: true, outputKey: v })) }, options: {} });
 
-export function workflowA({ inline }) {
+export function workflowA({ inline, ids = {} }) {
+  PG = { postgres: { id: ids.postgres || "", name: "RDS loans" } };
+  GEMINI = { httpHeaderAuth: { id: ids.gemini || "", name: "Gemini API key" } };
   const nodes = [
     node("Every day 08:30 IST", "n8n-nodes-base.scheduleTrigger", 1.2, { rule: { interval: [{ field: "cronExpression", expression: "30 8 * * *" }] } }),
     node("Run now", "n8n-nodes-base.manualTrigger", 1, {}),
@@ -105,6 +108,6 @@ export function workflowA({ inline }) {
     while (outs.length <= e.out) outs.push([]);
     outs[e.out].push({ node: e.to, type: "main", index: 0 });
   }
-  return { name: "A — Product Discovery (crawler)", nodes, connections,
+  return { ...(ids.workflow ? { id: ids.workflow } : {}), name: "A — Product Discovery (crawler)", nodes, connections,
            settings: { executionOrder: "v1", timezone: "Asia/Kolkata", saveManualExecutions: true } };
 }
