@@ -152,17 +152,18 @@ EventBridge Scheduler ─▶ start/stop n8n EC2 (daily window)
 > |---|---|---|---|
 > | BankBazaar `personal-loan-interest-rate.html` | aggregator_rates | 1 | 13-lender rate and fee table (incl. HDFC, ICICI, Axis); parsed with no LLM |
 > | HDFC `hdfc.bank.in/personal-loan/eligibility-criteria` | lender_eligibility | 2 | CIBIL 720; age 21–60; ₹25,000; 2 years employed; **"self-employed individuals are not eligible"** |
-> | Aditya Birla Capital `.../personal-loan/eligibility-criteria` + `.../interest-rates` | lender_eligibility + lender_rates | 2 | CIBIL ~650+ / 700; age 21/23–60 (62); dedicated self-employed loan; rates "from 10.99%" (prose) |
+> | **IIFL Finance** `iifl.com/personal-loans/eligibility-criteria` + `.../interest-rates-and-charges` | lender_eligibility + lender_rates | 2 | **"Yes, self-employed individuals are eligible"**; minimum age 23 (salaried) or 25 (self-employed); maturity ≤ 60; rate "12% - 28% (Fixed)" |
+> | Aditya Birla Capital `.../personal-loan/eligibility-criteria` + `.../interest-rates` | lender_eligibility + lender_rates | 2 | CIBIL 700; age 21/23–60 (62); income ₹20k–40k depending on city; **"does not offer loans to self-employed"** (the self-employed loan is a separate product); rates "from 10.99%" (prose) |
 > | ICICI `icici.bank.in/.../eligibility` | lender_eligibility | 2 | CIBIL 700 preferred; age 18 (salaried) or 23 (self-employed) to 58; ₹30,000 |
 > | Axis `axis.bank.in/.../eligibility-documentations` | lender_eligibility | 2 | CIBIL 750; ₹15,000; age at maturity ≤ 60 |
 > | Poonawalla `.../eligibility-and-documents` + `.../interest-rates-and-charges` | lender_eligibility + lender_rates | 2 | CIBIL 700; age 21–60; ₹25,000; rate "9.99% p.a. onwards", fee "Up to 4% (plus taxes)" |
 >
-> The **core** sources are BankBazaar, HDFC and Aditya Birla (one aggregator, one bank, one NBFC). ICICI, Axis and Poonawalla are additional `crawl_sources` rows using the same generic extractor. **Rejected:** Kotak (robots.txt disallows the page after its move to `kotak.bank.in`), SMFG (disallowed), Bajaj and Tata Capital (no reachable eligibility page), IDFC and SBI (404s).
+> The **core** sources are BankBazaar (rates), HDFC (a bank for salaried borrowers) and **IIFL (the NBFC covering self-employed borrowers)**. Research found that Aditya Birla's personal loan excludes self-employed applicants, and only ICICI and IIFL accept them. ICICI, Axis, Aditya Birla and Poonawalla are additional `crawl_sources` rows using the same generic extractor. **Rejected:** Kotak (robots.txt disallows the page after its move to `kotak.bank.in`), SMFG, Muthoot and L&T Finance (all disallowed by robots.txt), Bajaj and Tata Capital (no reachable eligibility page), IDFC and SBI (404s).
 >
 > **Design refinements from the research:**
 > - **Generic block extraction.** Drop `script`, `style`, `nav`, `header` and `footer`, then keep `p`, `li`, `td`, `th` and `h1`–`h4` blocks of 3 or more words. Per-site CSS selectors would be brittle, and menu text otherwise produces false "self-employed" hits.
 > - **No auto-following of redirects.** A 3xx response updates `crawl_sources.url` and is re-checked against robots.txt (banks are moving to `.bank.in`).
-> - **The classifier detects negation** (HDFC's explicit self-employed exclusion).
+> - **The classifier detects negation and exclusions:** HDFC's "self-employed individuals are not eligible" and Aditya Birla's "does not offer loans to self-employed". Illustrative examples ("Let's say…", "For instance…") and tips or insurance text are filtered as noise. Range thresholds such as "₹20,000 to ₹40,000 depending on city" use the conservative bound, with a note.
 > - **Products are split into per-employment segments** when criteria differ, for example ICICI-salaried (age 18+) and ICICI-self-employed (age 23+). Each segment gets its own bit.
 > - **Rates live in `lender_rates`.** A lender's own page (authority 2) overrides the aggregator (authority 1), and disagreements are logged.
 > - **Unstated employment means salaried-only, with `inferred` confidence** (the norm for bank personal loans), documented in the README.
