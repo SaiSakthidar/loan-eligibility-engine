@@ -14,7 +14,7 @@ const LAYOUT = {
   "Prepare embeddings": [10, 2], "Embed leftovers": [11, 2], "Classify by meaning": [12, 2],
   "Needs Gemini?": [13, 1], "Prepare Gemini": [14, 2], "Resolve with Gemini": [15, 2], "Resolve with Gemini (lite)": [16, 3],
   "Finalize products": [17, 1], "Save products": [18, 1], "Record fetch": [19, 0],
-  "Finish run": [3, -3], "Products changed?": [4, -3], "Hand off to Workflow B (Plan 3)": [5, -3],
+  "Finish run": [3, -3], "Products changed?": [4, -3], "Run Workflow B (product delta)": [5, -3],
 };
 const pos = (name) => { const [c, r] = LAYOUT[name] ?? [0, 5]; return [c * GRID.x, r * GRID.y]; };
 
@@ -83,7 +83,9 @@ export function workflowA({ inline, ids = {} }) {
     { ...pg("Finish run", "SELECT finish_crawl_run($1::jsonb) AS result", "={{ JSON.stringify({ run_started: $('Load sources').first().json.run_started }) }}"),
       executeOnce: true },   // the loop's "done" output carries every source item
     iff("Products changed?", "$json.result.changed_since_start.length > 0"),
-    node("Hand off to Workflow B (Plan 3)", "n8n-nodes-base.noOp", 1, {}),
+    node("Run Workflow B (product delta)", "n8n-nodes-base.executeWorkflow", 1.2, {
+      source: "database", workflowId: { __rl: true, mode: "id", value: ids.workflowB || "" },
+      options: { waitForSubWorkflow: false } }),
   ];
   const link = (from, to, out = 0) => ({ from, to, out });
   const edges = [
@@ -101,7 +103,7 @@ export function workflowA({ inline, ids = {} }) {
     link("Resolve with Gemini", "Resolve with Gemini (lite)", 1), link("Resolve with Gemini (lite)", "Finalize products", 0),
     link("Resolve with Gemini (lite)", "Finalize products", 1),
     link("Finalize products", "Save products"), link("Save products", "Record fetch"), link("Record fetch", "Each source"),
-    link("Finish run", "Products changed?"), link("Products changed?", "Hand off to Workflow B (Plan 3)", 0),
+    link("Finish run", "Products changed?"), link("Products changed?", "Run Workflow B (product delta)", 0),
   ];
   const connections = {};
   for (const e of edges) {

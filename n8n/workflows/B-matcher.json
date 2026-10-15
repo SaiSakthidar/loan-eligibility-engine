@@ -1,0 +1,549 @@
+{
+  "name": "B — User–Loan Matching (bitmask cohorts)",
+  "nodes": [
+    {
+      "id": "webhook-match",
+      "name": "Webhook /match",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "match",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "webhookId": "clickpe-match"
+    },
+    {
+      "id": "called-by-workflow-a",
+      "name": "Called by Workflow A",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        380
+      ],
+      "parameters": {
+        "inputSource": "passthrough"
+      }
+    },
+    {
+      "id": "read-signed-request",
+      "name": "Read signed request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        250,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Canonical body = Python json.dumps(payload, separators=(',', ':'), sort_keys=True)\nconst payload = $json.body || {};\nconst sorted = Object.fromEntries(Object.entries(payload).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));\nconst h = $json.headers || {};\nreturn { json: { signature: h['x-signature'] || '', timestamp: h['x-timestamp'] || '', body: JSON.stringify(sorted), payload } };"
+      }
+    },
+    {
+      "id": "verify-signature",
+      "name": "Verify signature",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        500,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT verify_webhook($1::jsonb) AS v",
+        "options": {
+          "queryReplacement": "={{ JSON.stringify({ signature: $json.signature, timestamp: $json.timestamp, body: $json.body }) }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "",
+          "name": "RDS loans"
+        }
+      }
+    },
+    {
+      "id": "signature-ok-",
+      "name": "Signature ok?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        750,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.v.ok === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "ignored-bad-signature-",
+      "name": "Ignored (bad signature)",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1000,
+        -190
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "input-from-webhook",
+      "name": "Input from webhook",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1000,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const p = $('Read signed request').item.json.payload || {};\nreturn { json: { mode: p.mode || 'user_delta', batch_id: p.batch_id || null } };"
+      }
+    },
+    {
+      "id": "input-from-workflow-a",
+      "name": "Input from Workflow A",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1000,
+        380
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "return { json: { mode: 'product_delta', batch_id: null } };"
+      }
+    },
+    {
+      "id": "start-run",
+      "name": "Start run",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1250,
+        190
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT start_match_run($1::jsonb) AS r",
+        "options": {
+          "queryReplacement": "={{ JSON.stringify({ mode: $json.mode, batch_id: $json.batch_id }) }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "",
+          "name": "RDS loans"
+        }
+      }
+    },
+    {
+      "id": "run-started-",
+      "name": "Run started?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1500,
+        190
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.r.run_id !== null }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "skipped-nothing-to-do-",
+      "name": "Skipped (nothing to do)",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1750,
+        380
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "compile-masks",
+      "name": "Compile masks",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1750,
+        190
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT compile_product_masks($1::jsonb) AS c",
+        "options": {
+          "queryReplacement": "={{ JSON.stringify({ run_id: $('Start run').first().json.r.run_id }) }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "",
+          "name": "RDS loans"
+        }
+      }
+    },
+    {
+      "id": "assign-classes",
+      "name": "Assign classes",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        2000,
+        190
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT assign_user_classes($1::jsonb) AS a",
+        "options": {
+          "queryReplacement": "={{ JSON.stringify({ run_id: $('Start run').first().json.r.run_id, compilation_id: $('Compile masks').first().json.c.compilation_id, batch_id: $('Start run').first().json.r.batch_id }) }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "",
+          "name": "RDS loans"
+        }
+      }
+    },
+    {
+      "id": "class-eligibility",
+      "name": "Class eligibility",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        2250,
+        190
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT build_class_eligibility($1::jsonb) AS e",
+        "options": {
+          "queryReplacement": "={{ JSON.stringify({ run_id: $('Start run').first().json.r.run_id, compilation_id: $('Compile masks').first().json.c.compilation_id }) }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "",
+          "name": "RDS loans"
+        }
+      }
+    },
+    {
+      "id": "rank-offers",
+      "name": "Rank offers",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        2500,
+        190
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT rank_class_offers($1::jsonb) AS o",
+        "options": {
+          "queryReplacement": "={{ JSON.stringify({ run_id: $('Start run').first().json.r.run_id, compilation_id: $('Compile masks').first().json.c.compilation_id }) }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "",
+          "name": "RDS loans"
+        }
+      }
+    },
+    {
+      "id": "fan-out-matches",
+      "name": "Fan out matches",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        2750,
+        190
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT fan_out_matches($1::jsonb) AS f",
+        "options": {
+          "queryReplacement": "={{ JSON.stringify({ run_id: $('Start run').first().json.r.run_id, compilation_id: $('Compile masks').first().json.c.compilation_id }) }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "",
+          "name": "RDS loans"
+        }
+      }
+    },
+    {
+      "id": "finish-run",
+      "name": "Finish run",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        3000,
+        190
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT finish_match_run($1::jsonb) AS m",
+        "options": {
+          "queryReplacement": "={{ JSON.stringify({ run_id: $('Start run').first().json.r.run_id, batch_id: $('Start run').first().json.r.batch_id }) }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "",
+          "name": "RDS loans"
+        }
+      }
+    },
+    {
+      "id": "notify-users-plan-4-",
+      "name": "Notify users (Plan 4)",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        3250,
+        190
+      ],
+      "parameters": {}
+    }
+  ],
+  "connections": {
+    "Webhook /match": {
+      "main": [
+        [
+          {
+            "node": "Read signed request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read signed request": {
+      "main": [
+        [
+          {
+            "node": "Verify signature",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify signature": {
+      "main": [
+        [
+          {
+            "node": "Signature ok?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Signature ok?": {
+      "main": [
+        [
+          {
+            "node": "Input from webhook",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Ignored (bad signature)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Called by Workflow A": {
+      "main": [
+        [
+          {
+            "node": "Input from Workflow A",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Input from webhook": {
+      "main": [
+        [
+          {
+            "node": "Start run",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Input from Workflow A": {
+      "main": [
+        [
+          {
+            "node": "Start run",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Start run": {
+      "main": [
+        [
+          {
+            "node": "Run started?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run started?": {
+      "main": [
+        [
+          {
+            "node": "Compile masks",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Skipped (nothing to do)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compile masks": {
+      "main": [
+        [
+          {
+            "node": "Assign classes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Assign classes": {
+      "main": [
+        [
+          {
+            "node": "Class eligibility",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Class eligibility": {
+      "main": [
+        [
+          {
+            "node": "Rank offers",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Rank offers": {
+      "main": [
+        [
+          {
+            "node": "Fan out matches",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fan out matches": {
+      "main": [
+        [
+          {
+            "node": "Finish run",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Finish run": {
+      "main": [
+        [
+          {
+            "node": "Notify users (Plan 4)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata",
+    "saveManualExecutions": true,
+    "availableInMCP": true
+  }
+}

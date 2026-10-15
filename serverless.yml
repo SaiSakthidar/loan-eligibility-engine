@@ -94,6 +94,8 @@ functions:
     handler: src/handlers/migrate.handler
     timeout: 120
     reservedConcurrency: 1
+    environment:
+      WEBHOOK_SECRET: ${ssm:/clickpe/${sls:stage}/webhook/secret}
 
 resources:
   - ${file(resources/vpc.yml)}

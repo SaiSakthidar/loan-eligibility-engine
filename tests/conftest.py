@@ -42,7 +42,7 @@ def conn(migrated_db_url) -> Iterator[psycopg.Connection]:
             r[0]
             for r in c.execute(
                 "SELECT tablename FROM pg_tables "
-                "WHERE schemaname = 'public' AND tablename <> 'schema_migrations'"
+                "WHERE schemaname = 'public' AND tablename NOT IN ('schema_migrations', 'domain_config')"
             )
         ]
         if tables:

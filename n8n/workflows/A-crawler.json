@@ -717,15 +717,25 @@
       }
     },
     {
-      "id": "hand-off-to-workflow-b-plan-3-",
-      "name": "Hand off to Workflow B (Plan 3)",
-      "type": "n8n-nodes-base.noOp",
-      "typeVersion": 1,
+      "id": "run-workflow-b-product-delta-",
+      "name": "Run Workflow B (product delta)",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
       "position": [
         1200,
         -540
       ],
-      "parameters": {}
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": ""
+        },
+        "options": {
+          "waitForSubWorkflow": false
+        }
+      }
     }
   ],
   "connections": {
@@ -1071,7 +1081,7 @@
       "main": [
         [
           {
-            "node": "Hand off to Workflow B (Plan 3)",
+            "node": "Run Workflow B (product delta)",
             "type": "main",
             "index": 0
           }
