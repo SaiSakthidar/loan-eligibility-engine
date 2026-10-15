@@ -34,9 +34,14 @@ test("Build emails: one item per recipient, inboxes round-robin, original addres
   assert.ok(items.every((i) => i.json.to !== "n1@example.com"));
 });
 
-test("Build emails: an empty sample produces no items", () => {
+test("Build emails: an empty sample emits one sentinel so the run still reaches Finish", () => {
+  // A node that outputs zero items stops its branch in n8n; without the sentinel a batch with no offers never becomes 'notified'.
+  const wf = workflowCObject();
   const settings = { Settings: { from: "f@t.dev", inboxes: ["a@t.dev"] } };
-  assert.deepEqual(run(workflowCObject(), "Build emails", { s: { recipients: [] } }, settings), []);
+  assert.deepEqual(run(wf, "Build emails", { s: { recipients: [] } }, settings), [{ json: { empty: true } }]);
+  const gate = wf.connections["Has recipients?"].main;
+  assert.equal(gate[0][0].node, "Each email");    // true branch: send
+  assert.equal(gate[1][0].node, "Finish");        // false branch: nothing to send, just complete
 });
 
 test("every postgres node calls one named function; Workflow B hands off to C", () => {
@@ -47,4 +52,20 @@ test("every postgres node calls one named function; Workflow B hands off to C", 
   const hand = workflowBObject({ workflowC: "cWF" }).nodes.find((n) => n.name === "Run Workflow C (notify)");
   assert.equal(hand.type, "n8n-nodes-base.executeWorkflow");
   assert.equal(hand.parameters.workflowId.value, "cWF");
+});
+
+test("SES node parameters match n8n 2.43.5's AwsSes node (verified in the container)", () => {
+  const ses = workflowCObject().nodes.find((n) => n.type === "n8n-nodes-base.awsSes").parameters;
+  assert.equal(ses.resource, "email");
+  assert.equal(ses.operation, "send");
+  assert.equal(ses.fromEmail, "={{ $json.from }}");
+  assert.equal(ses.toAddresses, "={{ [$json.to] }}");
+  assert.equal(ses.subject, "={{ $json.subject }}");
+  assert.equal(ses.body, "={{ $json.html }}");          // the node's body parameter is `body`, not `message`
+  assert.equal(ses.isBodyHtml, true);
+  assert.equal(ses.message, undefined);
+});
+
+test("Finish runs once per run, not once per emailed user (live run #18 executed it 5 times)", () => {
+  assert.equal(workflowCObject().nodes.find((n) => n.name === "Finish").executeOnce, true);
 });

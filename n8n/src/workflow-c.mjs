@@ -5,7 +5,7 @@ let AWS = { aws: { id: "", name: "AWS SES" } };
 const GRID = { x: 250, y: 190 };
 const LAYOUT = {
   "Called by Workflow B": [0, 0], "Run now": [0, 1], "Settings": [1, 0], "Pick recipients": [2, 0], "Build emails": [3, 0],
-  "Each email": [4, 0], "Send email (SES)": [5, 1], "Wait 1 s (SES limit)": [6, 1], "Record sent": [7, 1], "Finish": [5, -1],
+  "Has recipients?": [4, 0], "Each email": [5, 0], "Send email (SES)": [6, 1], "Wait 1 s (SES limit)": [7, 1], "Record sent": [8, 1], "Finish": [6, -1],
 };
 const pos = (name) => { const [c, r] = LAYOUT[name] ?? [0, 5]; return [c * GRID.x, r * GRID.y]; };
 const node = (name, type, typeVersion, parameters, extra = {}) =>
@@ -27,22 +27,28 @@ export function workflowC({ inline = () => "", ids = {} } = {}) {
     node("Build emails", "n8n-nodes-base.code", 2, { mode: "runOnceForAllItems", jsCode: `${inline(LIBS)}
 const cfg = $('Settings').first().json;
 const recipients = ($input.all()[0]?.json?.s?.recipients) || [];
+if (!recipients.length) return [{ json: { empty: true } }];   // keep the run alive: a zero-item output would stop the branch
 return recipients.map((r, i) => {
   const to = cfg.inboxes[i % cfg.inboxes.length];          // never the CSV address
   const mail = renderEmail(r, { to, demo: true });
   return { json: { user_id: r.user_id, variant: r.variant, from: cfg.from, to, subject: mail.subject, html: mail.html, text: mail.text } };
 });` }),
+    node("Has recipients?", "n8n-nodes-base.if", 2.2, {
+      conditions: { options: { caseSensitive: true, leftValue: "", typeValidation: "loose", version: 2 },
+        conditions: [{ id: "c1", leftValue: "={{ $json.empty !== true }}", rightValue: "", operator: { type: "boolean", operation: "true", singleValue: true } }],
+        combinator: "and" }, options: {} }),
     node("Each email", "n8n-nodes-base.splitInBatches", 3, { batchSize: 1, options: {} }),
     node("Send email (SES)", "n8n-nodes-base.awsSes", 1, {
-      operation: "send", fromEmail: "={{ $json.from }}", toAddresses: "={{ [$json.to] }}", subject: "={{ $json.subject }}",
-      message: "={{ $json.html }}", isBodyHtml: true, additionalFields: {} }, { credentials: AWS }),
+      resource: "email", operation: "send", fromEmail: "={{ $json.from }}", toAddresses: "={{ [$json.to] }}",
+      subject: "={{ $json.subject }}", body: "={{ $json.html }}", isBodyHtml: true, additionalFields: {} }, { credentials: AWS }),
     node("Wait 1 s (SES limit)", "n8n-nodes-base.wait", 1.1, { resume: "timeInterval", amount: 1, unit: "seconds" }),
     pg("Record sent", "record_notification", "r", "{ user_id: $('Each email').item.json.user_id, message_id: $('Send email (SES)').item.json.MessageId }"),
-    pg("Finish", "complete_notifications", "c", "{}"),
+    { ...pg("Finish", "complete_notifications", "c", "{}"), executeOnce: true },   // the loop's done output carries every item
   ];
   const edges = [
     ["Called by Workflow B", "Settings"], ["Run now", "Settings"], ["Settings", "Pick recipients"], ["Pick recipients", "Build emails"],
-    ["Build emails", "Each email"], ["Each email", "Finish", 0], ["Each email", "Send email (SES)", 1],
+    ["Build emails", "Has recipients?"], ["Has recipients?", "Each email", 0], ["Has recipients?", "Finish", 1],
+    ["Each email", "Finish", 0], ["Each email", "Send email (SES)", 1],
     ["Send email (SES)", "Wait 1 s (SES limit)"], ["Wait 1 s (SES limit)", "Record sent"], ["Record sent", "Each email"],
   ];
   const connections = {};

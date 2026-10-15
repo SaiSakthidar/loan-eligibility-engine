@@ -73,7 +73,41 @@
       ],
       "parameters": {
         "mode": "runOnceForAllItems",
-        "jsCode": "// Deterministic, escaped email rendering. No LLM, no Intl/URL (n8n's Code sandbox is minimal).\nconst esc = (s) => String(s ?? \"\").replace(/[&<>\"']/g, (c) => ({ \"&\": \"&amp;\", \"<\": \"&lt;\", \">\": \"&gt;\", '\"': \"&quot;\", \"'\": \"&#39;\" }[c]));\n\nfunction inr(n) {\n  const s = String(Math.round(Number(n)));\n  if (s.length <= 3) return \"₹\" + s;\n  const rest = s.slice(0, -3).replace(/\\B(?=(\\d{2})+(?!\\d))/g, \",\");\n  return \"₹\" + rest + \",\" + s.slice(-3);\n}\n\nconst ROLE = { cheapest: \"Lowest cost\", most_likely: \"Best chance of approval\", largest: \"Highest amount\" };\nconst plural = (n, word) => `${n} ${word}${n === 1 ? \"\" : \"s\"}`;\n\nfunction tipLine(tip) {\n  if (!tip) return \"\";\n  const names = (tip.lenders || []).join(\", \");\n  const more = `${plural(tip.n, \"more lender\")}: ${names}`;\n  return tip.dim === \"credit\"\n    ? `Raise your credit score by ${Math.round(tip.delta)} points to ${Math.round(tip.target)} to unlock ${more}.`\n    : `Raising your monthly income by ${inr(tip.delta)} to ${inr(tip.target)} would unlock ${more}.`;\n}\n\nfunction renderEmail(r, { to, demo = false } = {}) {\n  const first = String(r.name || \"\").trim().split(/\\s+/)[0] || \"\";\n  const offers = r.offers || [], notes = (r.notes || []).slice(0, 4), tip = tipLine(r.tip);\n  const subject = `${first || \"Hello\"}, ${offers.length ? `you may qualify for ${plural(offers.length, \"personal loan offer\")}` : \"an update on personal loan options\"}`;\n  const disclaimer = \"This is a pre-qualification estimate, not an offer of credit. No credit enquiry has been made. \"\n    + \"Applying to many lenders can lower your CIBIL score, so apply to one or two.\";\n  const routing = demo && r.email ? `Demo routing: this email was addressed to ${r.email} but delivered to the test inbox ${to}.` : \"\";\n\n  const card = (o) => {\n    const badges = (o.roles || []).map((x) => ROLE[x]).filter(Boolean);\n    const conf = o.confidence === \"strong\" ? \"Strong match\" : \"Likely match (criteria inferred from the lender's page)\";\n    const why = Object.values(o.reasons || {}).map((x) => `<li>${esc(x)}</li>`).join(\"\");\n    return `<div style=\"border:1px solid #e5e7eb;border-radius:10px;padding:14px;margin:12px 0\">\n<div style=\"font-size:17px;font-weight:600\">${esc(o.lender)} ${badges.map((b) => `<span style=\"background:#dbeafe;border-radius:99px;padding:2px 8px;font-size:12px;margin-left:6px\">${esc(b)}</span>`).join(\"\")}</div>\n<table style=\"margin-top:8px;border-collapse:collapse\"><tr><td style=\"padding:2px 14px 2px 0\">Estimated rate</td><td><b>${esc(o.est_rate)}%</b> (APR ${esc(o.apr)}% incl. fees &amp; GST)</td></tr>\n<tr><td style=\"padding:2px 14px 2px 0\">EMI</td><td><b>${inr(o.emi)}</b> on ${inr(o.ref_amount)} over ${esc(o.tenure_months)} months</td></tr>\n<tr><td style=\"padding:2px 14px 2px 0\">You may be eligible for</td><td>up to <b>${inr(o.max_loan)}</b></td></tr></table>\n<div style=\"font-size:13px;color:#4b5563;margin-top:6px\">${esc(conf)}</div>${why ? `<ul style=\"margin:6px 0 0 18px;font-size:13px\">${why}</ul>` : \"\"}</div>`;\n  };\n\n  const html = `<!doctype html><html><body style=\"font-family:system-ui,Arial,sans-serif;max-width:620px;margin:0 auto;color:#1f2937\">\n<h2>${esc(subject)}</h2>\n${offers.length ? offers.map(card).join(\"\") : \"<p>We could not find a lender whose published criteria you meet right now.</p>\"}\n${tip ? `<p style=\"background:#ecfdf5;border-radius:8px;padding:10px\"><b>Tip:</b> ${esc(tip)}</p>` : \"\"}\n${notes.length ? `<p><b>Before you apply, keep ready:</b></p><ul>${notes.map((n) => `<li>${esc(n)}</li>`).join(\"\")}</ul>` : \"\"}\n<p style=\"font-size:12px;color:#6b7280\">${esc(disclaimer)}</p>${routing ? `<p style=\"font-size:12px;color:#6b7280\">${esc(routing)}</p>` : \"\"}\n</body></html>`;\n\n  const text = [subject, \"\",\n    ...offers.map((o) => `${o.lender}: est. rate ${o.est_rate}% (APR ${o.apr}% incl. fees & GST), EMI ${inr(o.emi)} on ${inr(o.ref_amount)} over ${o.tenure_months} months, up to ${inr(o.max_loan)}. ${Object.values(o.reasons || {}).join(\"; \")}`),\n    ...(tip ? [\"\", \"Tip: \" + tip] : []), ...(notes.length ? [\"\", \"Before you apply, keep ready:\", ...notes.map((n) => \"- \" + n)] : []),\n    \"\", disclaimer, ...(routing ? [routing] : [])].join(\"\\n\");\n  return { subject, html, text };\n}\n\n\nconst cfg = $('Settings').first().json;\nconst recipients = ($input.all()[0]?.json?.s?.recipients) || [];\nreturn recipients.map((r, i) => {\n  const to = cfg.inboxes[i % cfg.inboxes.length];          // never the CSV address\n  const mail = renderEmail(r, { to, demo: true });\n  return { json: { user_id: r.user_id, variant: r.variant, from: cfg.from, to, subject: mail.subject, html: mail.html, text: mail.text } };\n});"
+        "jsCode": "// Deterministic, escaped email rendering. No LLM, no Intl/URL (n8n's Code sandbox is minimal).\nconst esc = (s) => String(s ?? \"\").replace(/[&<>\"']/g, (c) => ({ \"&\": \"&amp;\", \"<\": \"&lt;\", \">\": \"&gt;\", '\"': \"&quot;\", \"'\": \"&#39;\" }[c]));\n\nfunction inr(n) {\n  const s = String(Math.round(Number(n)));\n  if (s.length <= 3) return \"₹\" + s;\n  const rest = s.slice(0, -3).replace(/\\B(?=(\\d{2})+(?!\\d))/g, \",\");\n  return \"₹\" + rest + \",\" + s.slice(-3);\n}\n\nconst ROLE = { cheapest: \"Lowest cost\", most_likely: \"Best chance of approval\", largest: \"Highest amount\" };\nconst plural = (n, word) => `${n} ${word}${n === 1 ? \"\" : \"s\"}`;\n\nfunction tipLine(tip) {\n  if (!tip) return \"\";\n  const names = (tip.lenders || []).join(\", \");\n  const more = `${plural(tip.n, \"more lender\")}: ${names}`;\n  return tip.dim === \"credit\"\n    ? `Raise your credit score by ${Math.round(tip.delta)} points to ${Math.round(tip.target)} to unlock ${more}.`\n    : `Raising your monthly income by ${inr(tip.delta)} to ${inr(tip.target)} would unlock ${more}.`;\n}\n\nfunction renderEmail(r, { to, demo = false } = {}) {\n  const first = String(r.name || \"\").trim().split(/\\s+/)[0] || \"\";\n  const offers = r.offers || [], notes = (r.notes || []).slice(0, 4), tip = tipLine(r.tip);\n  const subject = `${first || \"Hello\"}, ${offers.length ? `you may qualify for ${plural(offers.length, \"personal loan offer\")}` : \"an update on personal loan options\"}`;\n  const disclaimer = \"This is a pre-qualification estimate, not an offer of credit. No credit enquiry has been made. \"\n    + \"Applying to many lenders can lower your CIBIL score, so apply to one or two.\";\n  const routing = demo && r.email ? `Demo routing: this email was addressed to ${r.email} but delivered to the test inbox ${to}.` : \"\";\n\n  const card = (o) => {\n    const badges = (o.roles || []).map((x) => ROLE[x]).filter(Boolean);\n    const conf = o.confidence === \"strong\" ? \"Strong match\" : \"Likely match (criteria inferred from the lender's page)\";\n    const why = Object.values(o.reasons || {}).map((x) => `<li>${esc(x)}</li>`).join(\"\");\n    return `<div style=\"border:1px solid #e5e7eb;border-radius:10px;padding:14px;margin:12px 0\">\n<div style=\"font-size:17px;font-weight:600\">${esc(o.lender)} ${badges.map((b) => `<span style=\"background:#dbeafe;border-radius:99px;padding:2px 8px;font-size:12px;margin-left:6px\">${esc(b)}</span>`).join(\"\")}</div>\n<table style=\"margin-top:8px;border-collapse:collapse\"><tr><td style=\"padding:2px 14px 2px 0\">Estimated rate</td><td><b>${esc(o.est_rate)}%</b> (APR ${esc(o.apr)}% incl. fees &amp; GST)</td></tr>\n<tr><td style=\"padding:2px 14px 2px 0\">EMI</td><td><b>${inr(o.emi)}</b> on ${inr(o.ref_amount)} over ${esc(o.tenure_months)} months</td></tr>\n<tr><td style=\"padding:2px 14px 2px 0\">You may be eligible for</td><td>up to <b>${inr(o.max_loan)}</b></td></tr></table>\n<div style=\"font-size:13px;color:#4b5563;margin-top:6px\">${esc(conf)}</div>${why ? `<ul style=\"margin:6px 0 0 18px;font-size:13px\">${why}</ul>` : \"\"}</div>`;\n  };\n\n  const html = `<!doctype html><html><body style=\"font-family:system-ui,Arial,sans-serif;max-width:620px;margin:0 auto;color:#1f2937\">\n<h2>${esc(subject)}</h2>\n${offers.length ? offers.map(card).join(\"\") : \"<p>We could not find a lender whose published criteria you meet right now.</p>\"}\n${tip ? `<p style=\"background:#ecfdf5;border-radius:8px;padding:10px\"><b>Tip:</b> ${esc(tip)}</p>` : \"\"}\n${notes.length ? `<p><b>Before you apply, keep ready:</b></p><ul>${notes.map((n) => `<li>${esc(n)}</li>`).join(\"\")}</ul>` : \"\"}\n<p style=\"font-size:12px;color:#6b7280\">${esc(disclaimer)}</p>${routing ? `<p style=\"font-size:12px;color:#6b7280\">${esc(routing)}</p>` : \"\"}\n</body></html>`;\n\n  const text = [subject, \"\",\n    ...offers.map((o) => `${o.lender}: est. rate ${o.est_rate}% (APR ${o.apr}% incl. fees & GST), EMI ${inr(o.emi)} on ${inr(o.ref_amount)} over ${o.tenure_months} months, up to ${inr(o.max_loan)}. ${Object.values(o.reasons || {}).join(\"; \")}`),\n    ...(tip ? [\"\", \"Tip: \" + tip] : []), ...(notes.length ? [\"\", \"Before you apply, keep ready:\", ...notes.map((n) => \"- \" + n)] : []),\n    \"\", disclaimer, ...(routing ? [routing] : [])].join(\"\\n\");\n  return { subject, html, text };\n}\n\n\nconst cfg = $('Settings').first().json;\nconst recipients = ($input.all()[0]?.json?.s?.recipients) || [];\nif (!recipients.length) return [{ json: { empty: true } }];   // keep the run alive: a zero-item output would stop the branch\nreturn recipients.map((r, i) => {\n  const to = cfg.inboxes[i % cfg.inboxes.length];          // never the CSV address\n  const mail = renderEmail(r, { to, demo: true });\n  return { json: { user_id: r.user_id, variant: r.variant, from: cfg.from, to, subject: mail.subject, html: mail.html, text: mail.text } };\n});"
+      }
+    },
+    {
+      "id": "has-recipients-",
+      "name": "Has recipients?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1000,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.empty !== true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
       }
     },
     {
@@ -82,7 +116,7 @@
       "type": "n8n-nodes-base.splitInBatches",
       "typeVersion": 3,
       "position": [
-        1000,
+        1250,
         0
       ],
       "parameters": {
@@ -96,15 +130,16 @@
       "type": "n8n-nodes-base.awsSes",
       "typeVersion": 1,
       "position": [
-        1250,
+        1500,
         190
       ],
       "parameters": {
+        "resource": "email",
         "operation": "send",
         "fromEmail": "={{ $json.from }}",
         "toAddresses": "={{ [$json.to] }}",
         "subject": "={{ $json.subject }}",
-        "message": "={{ $json.html }}",
+        "body": "={{ $json.html }}",
         "isBodyHtml": true,
         "additionalFields": {}
       },
@@ -121,7 +156,7 @@
       "type": "n8n-nodes-base.wait",
       "typeVersion": 1.1,
       "position": [
-        1500,
+        1750,
         190
       ],
       "parameters": {
@@ -136,7 +171,7 @@
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.5,
       "position": [
-        1750,
+        2000,
         190
       ],
       "parameters": {
@@ -159,7 +194,7 @@
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.5,
       "position": [
-        1250,
+        1500,
         -190
       ],
       "parameters": {
@@ -174,7 +209,8 @@
           "id": "",
           "name": "RDS loans"
         }
-      }
+      },
+      "executeOnce": true
     }
   ],
   "connections": {
@@ -226,7 +262,25 @@
       "main": [
         [
           {
+            "node": "Has recipients?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has recipients?": {
+      "main": [
+        [
+          {
             "node": "Each email",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Finish",
             "type": "main",
             "index": 0
           }

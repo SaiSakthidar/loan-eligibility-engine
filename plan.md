@@ -289,6 +289,19 @@ Trigger: **Execute Workflow Trigger** `{run_id}`.
 5. **Record dry runs:** one bulk `UPDATE … FROM unnest(ids)` with `notify_channel='dry_run'`.
 6. **Finish:** set the batch to `notified`. The status endpoint serves the sample's rendered HTML, so the UI can preview it.
 
+> **Live results (Plan 4, 2026-10-15)**
+> - **5 emails sent through the n8n AWS SES node** (SES sandbox, three verified addresses: the base inbox plus `+one` and `+two`), about 1 s apart, in a 13 s run. Five different users, each with their own offers: for example 3 offers for the richest salaried users, 1 for the IIFL-only self-employed user.
+> - **Bookkeeping:** those 5 users' matches are marked `ses` with their SES message ids; the other **160,381 matches were recorded as dry runs**; both uploaded batches became `notified`.
+> - **Idempotent:** a second run found nothing unnotified, so SES was never called, and the run still reached `Finish` (0.3 s).
+> - **Sample variants (most specific first):** `nbfc_only`, `high_income`, `unlock`, `rich`, `mixed`.
+> - **Unlock tips** are computed per sampled user (credit +1…80 or income up to +50%), picking the change that unlocks the most lenders.
+> - **Found live and fixed (each with a test):**
+>   - The real AWS SES node's parameters are `resource: "email"`, `body`, `fromEmail` (not `message`).
+>   - `Finish` ran once per emailed user, so it is now `executeOnce`.
+>   - The reported `sent` counted match rows instead of users (migration 012).
+>   - An empty sample stopped the branch before `Finish`, so a sentinel item and a gate node were added.
+> - **Not done:** HTML-only body (the SES node has one body field, so there is no plain-text part); unlock paths use per-user brute force for the sample only, not per-class masks.
+
 ### Workflow S: Startup Sweep
 Triggers: the **n8n Trigger** "Instance started", plus a 15-minute **Schedule** as a safety net. It finds batches still `ingested` with `webhook_sent_at IS NULL`, or stuck in `matching` for more than 15 minutes, and runs **Execute Workflow B** for each.
 
@@ -421,7 +434,7 @@ This is the n8n **Error Workflow** set on A, B, C and S. It marks the related ba
 1. ✅ Architecture.
 2. ✅ Data model, updated for the consolidated picks.
 3. ✅ Ingestion flow and error handling.
-4. ⏳ The n8n workflows. **A (crawler) and B (matcher) are built and live (Plans 2–3).** C, S and E follow in Plans 4–5.
+4. ⏳ The n8n workflows. **A (crawler), B (matcher) and C (notifier) are built and live (Plans 2–4).** S and E follow in Plan 5.
 5. ⏳ Testing and the demo plan. **New, needs your review.**
 
 Next: once §5 and §10 are approved, write the step-by-step implementation plan.

@@ -56,7 +56,7 @@ def test_bookkeeping_and_idempotency(world):  # Review Focus #2
     first = sample[0]["user_id"]
     assert call(world, "record_notification", {"user_id": first, "message_id": "msg-1"}) == {"updated": len(sample[0]["offers"])}
     done = call(world, "complete_notifications", {})
-    assert done["sent"] == len(sample[0]["offers"]) and done["dry_run"] > 0 and done["batches_notified"] == 1
+    assert done["sent"] == 1 and done["dry_run"] > 0 and done["batches_notified"] == 1       # sent = users emailed, not match rows
     assert world.execute("SELECT notify_channel, ses_message_id FROM matches WHERE user_id=%s LIMIT 1", (first,)).fetchone() == ("ses", "msg-1")
     assert world.execute("SELECT count(*) FROM matches WHERE notified_at IS NULL").fetchone() == (0,)
     assert call(world, "pick_notification_sample", {"sample_size": 5})["recipients"] == []      # nothing left to send

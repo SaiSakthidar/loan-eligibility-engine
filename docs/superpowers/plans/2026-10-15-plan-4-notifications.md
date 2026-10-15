@@ -96,7 +96,7 @@ def test_bookkeeping_and_idempotency(world):  # Review Focus #2
     first = sample[0]["user_id"]
     assert call(world, "record_notification", {"user_id": first, "message_id": "msg-1"}) == {"updated": len(sample[0]["offers"])}
     done = call(world, "complete_notifications", {})
-    assert done["sent"] == len(sample[0]["offers"]) and done["dry_run"] > 0 and done["batches_notified"] == 1
+    assert done["sent"] == 1 and done["dry_run"] > 0 and done["batches_notified"] == 1       # sent = users emailed, not match rows
     assert world.execute("SELECT notify_channel, ses_message_id FROM matches WHERE user_id=%s LIMIT 1", (first,)).fetchone() == ("ses", "msg-1")
     assert world.execute("SELECT count(*) FROM matches WHERE notified_at IS NULL").fetchone() == (0,)
     assert call(world, "pick_notification_sample", {"sample_size": 5})["recipients"] == []      # nothing left to send
@@ -441,9 +441,14 @@ test("Build emails: one item per recipient, inboxes round-robin, original addres
   assert.ok(items.every((i) => i.json.to !== "n1@example.com"));
 });
 
-test("Build emails: an empty sample produces no items", () => {
+test("Build emails: an empty sample emits one sentinel so the run still reaches Finish", () => {
+  // A node that outputs zero items stops its branch in n8n; without the sentinel a batch with no offers never becomes 'notified'.
+  const wf = workflowCObject();
   const settings = { Settings: { from: "f@t.dev", inboxes: ["a@t.dev"] } };
-  assert.deepEqual(run(workflowCObject(), "Build emails", { s: { recipients: [] } }, settings), []);
+  assert.deepEqual(run(wf, "Build emails", { s: { recipients: [] } }, settings), [{ json: { empty: true } }]);
+  const gate = wf.connections["Has recipients?"].main;
+  assert.equal(gate[0][0].node, "Each email");    // true branch: send
+  assert.equal(gate[1][0].node, "Finish");        // false branch: nothing to send, just complete
 });
 
 test("every postgres node calls one named function; Workflow B hands off to C", () => {
@@ -470,7 +475,7 @@ let AWS = { aws: { id: "", name: "AWS SES" } };
 const GRID = { x: 250, y: 190 };
 const LAYOUT = {
   "Called by Workflow B": [0, 0], "Run now": [0, 1], "Settings": [1, 0], "Pick recipients": [2, 0], "Build emails": [3, 0],
-  "Each email": [4, 0], "Send email (SES)": [5, 1], "Wait 1 s (SES limit)": [6, 1], "Record sent": [7, 1], "Finish": [5, -1],
+  "Has recipients?": [4, 0], "Each email": [5, 0], "Send email (SES)": [6, 1], "Wait 1 s (SES limit)": [7, 1], "Record sent": [8, 1], "Finish": [6, -1],
 };
 const pos = (name) => { const [c, r] = LAYOUT[name] ?? [0, 5]; return [c * GRID.x, r * GRID.y]; };
 const node = (name, type, typeVersion, parameters, extra = {}) =>
@@ -492,22 +497,28 @@ export function workflowC({ inline = () => "", ids = {} } = {}) {
     node("Build emails", "n8n-nodes-base.code", 2, { mode: "runOnceForAllItems", jsCode: `${inline(LIBS)}
 const cfg = $('Settings').first().json;
 const recipients = ($input.all()[0]?.json?.s?.recipients) || [];
+if (!recipients.length) return [{ json: { empty: true } }];   // keep the run alive: a zero-item output would stop the branch
 return recipients.map((r, i) => {
   const to = cfg.inboxes[i % cfg.inboxes.length];          // never the CSV address
   const mail = renderEmail(r, { to, demo: true });
   return { json: { user_id: r.user_id, variant: r.variant, from: cfg.from, to, subject: mail.subject, html: mail.html, text: mail.text } };
 });` }),
+    node("Has recipients?", "n8n-nodes-base.if", 2.2, {
+      conditions: { options: { caseSensitive: true, leftValue: "", typeValidation: "loose", version: 2 },
+        conditions: [{ id: "c1", leftValue: "={{ $json.empty !== true }}", rightValue: "", operator: { type: "boolean", operation: "true", singleValue: true } }],
+        combinator: "and" }, options: {} }),
     node("Each email", "n8n-nodes-base.splitInBatches", 3, { batchSize: 1, options: {} }),
     node("Send email (SES)", "n8n-nodes-base.awsSes", 1, {
-      operation: "send", fromEmail: "={{ $json.from }}", toAddresses: "={{ [$json.to] }}", subject: "={{ $json.subject }}",
-      message: "={{ $json.html }}", isBodyHtml: true, additionalFields: {} }, { credentials: AWS }),
+      resource: "email", operation: "send", fromEmail: "={{ $json.from }}", toAddresses: "={{ [$json.to] }}",
+      subject: "={{ $json.subject }}", body: "={{ $json.html }}", isBodyHtml: true, additionalFields: {} }, { credentials: AWS }),
     node("Wait 1 s (SES limit)", "n8n-nodes-base.wait", 1.1, { resume: "timeInterval", amount: 1, unit: "seconds" }),
     pg("Record sent", "record_notification", "r", "{ user_id: $('Each email').item.json.user_id, message_id: $('Send email (SES)').item.json.MessageId }"),
-    pg("Finish", "complete_notifications", "c", "{}"),
+    { ...pg("Finish", "complete_notifications", "c", "{}"), executeOnce: true },   // the loop's done output carries every item
   ];
   const edges = [
     ["Called by Workflow B", "Settings"], ["Run now", "Settings"], ["Settings", "Pick recipients"], ["Pick recipients", "Build emails"],
-    ["Build emails", "Each email"], ["Each email", "Finish", 0], ["Each email", "Send email (SES)", 1],
+    ["Build emails", "Has recipients?"], ["Has recipients?", "Each email", 0], ["Has recipients?", "Finish", 1],
+    ["Each email", "Finish", 0], ["Each email", "Send email (SES)", 1],
     ["Send email (SES)", "Wait 1 s (SES limit)"], ["Wait 1 s (SES limit)", "Record sent"], ["Record sent", "Each email"],
   ];
   const connections = {};
@@ -520,7 +531,7 @@ return recipients.map((r, i) => {
            settings: { executionOrder: "v1", timezone: "Asia/Kolkata", saveManualExecutions: true, availableInMCP: true } };
 }
 ```
-> Note on the "Each email" loop: with an empty sample the loop's `done` output (index 0) fires immediately and `Finish` marks everyone `dry_run`; that is correct (nothing to send, everyone dry-run).
+> Note: with an empty sample, "Build emails" emits a single `{empty: true}` sentinel (a zero-item output would stop the branch in n8n). "Has recipients?" then routes straight to `Finish`.
 
 In `n8n/src/workflow-b.mjs`, replace the `Notify users (Plan 4)` NoOp with:
 ```js
