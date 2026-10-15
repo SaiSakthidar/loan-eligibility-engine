@@ -35,3 +35,10 @@ test("politeness and safety settings are present", () => {
   assert.match(wf.nodes.find((n) => n.name === "Resolve with Gemini (lite)").parameters.url, /gemini-3\.5-flash-lite:/);
   assert.ok(wf.nodes.filter((n) => n.type === "n8n-nodes-base.postgres").every((n) => n.credentials.postgres.name === "RDS loans"));
 });
+
+test("every node has a deliberate, unique canvas position", () => {
+  const wf = workflowObject();
+  const spots = wf.nodes.map((n) => n.position.join(","));
+  assert.equal(new Set(spots).size, spots.length, "two nodes overlap");
+  assert.ok(wf.nodes.every((n) => n.position[1] !== 5 * 180), "a node fell back to the default spot");
+});

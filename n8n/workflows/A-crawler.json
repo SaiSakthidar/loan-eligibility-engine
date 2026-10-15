@@ -7,7 +7,7 @@
       "type": "n8n-nodes-base.scheduleTrigger",
       "typeVersion": 1.2,
       "position": [
-        260,
+        0,
         0
       ],
       "parameters": {
@@ -27,8 +27,8 @@
       "type": "n8n-nodes-base.manualTrigger",
       "typeVersion": 1,
       "position": [
-        520,
-        0
+        0,
+        180
       ],
       "parameters": {}
     },
@@ -38,7 +38,7 @@
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.5,
       "position": [
-        780,
+        240,
         0
       ],
       "parameters": {
@@ -59,7 +59,7 @@
       "type": "n8n-nodes-base.splitInBatches",
       "typeVersion": 3,
       "position": [
-        1040,
+        480,
         0
       ],
       "parameters": {
@@ -73,7 +73,7 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        1300,
+        720,
         0
       ],
       "parameters": {
@@ -106,7 +106,7 @@
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        1560,
+        960,
         0
       ],
       "parameters": {
@@ -120,7 +120,7 @@
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.2,
       "position": [
-        1820,
+        1200,
         0
       ],
       "parameters": {
@@ -154,8 +154,8 @@
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.5,
       "position": [
-        2080,
-        0
+        1440,
+        360
       ],
       "parameters": {
         "operation": "executeQuery",
@@ -177,7 +177,7 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        2340,
+        1440,
         0
       ],
       "parameters": {
@@ -226,7 +226,7 @@
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        2600,
+        1680,
         0
       ],
       "parameters": {
@@ -240,7 +240,7 @@
       "type": "n8n-nodes-base.switch",
       "typeVersion": 3.2,
       "position": [
-        2860,
+        1920,
         0
       ],
       "parameters": {
@@ -353,8 +353,8 @@
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.5,
       "position": [
-        3120,
-        0
+        2160,
+        -360
       ],
       "parameters": {
         "operation": "executeQuery",
@@ -376,8 +376,8 @@
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.5,
       "position": [
-        3380,
-        0
+        2160,
+        -180
       ],
       "parameters": {
         "operation": "executeQuery",
@@ -399,8 +399,8 @@
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.2,
       "position": [
-        3640,
-        0
+        2160,
+        180
       ],
       "parameters": {
         "conditions": {
@@ -433,8 +433,8 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        3900,
-        0
+        2640,
+        360
       ],
       "parameters": {
         "method": "POST",
@@ -464,8 +464,8 @@
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        4160,
-        0
+        2400,
+        360
       ],
       "parameters": {
         "mode": "runOnceForEachItem",
@@ -478,8 +478,8 @@
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        4420,
-        0
+        2880,
+        360
       ],
       "parameters": {
         "mode": "runOnceForEachItem",
@@ -492,8 +492,8 @@
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.2,
       "position": [
-        4680,
-        0
+        3120,
+        180
       ],
       "parameters": {
         "conditions": {
@@ -526,8 +526,8 @@
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        4940,
-        0
+        3360,
+        360
       ],
       "parameters": {
         "mode": "runOnceForEachItem",
@@ -540,8 +540,8 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        5200,
-        0
+        3600,
+        360
       ],
       "parameters": {
         "method": "POST",
@@ -572,8 +572,8 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        5460,
-        0
+        3840,
+        540
       ],
       "parameters": {
         "method": "POST",
@@ -604,8 +604,8 @@
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        5720,
-        0
+        4080,
+        180
       ],
       "parameters": {
         "mode": "runOnceForEachItem",
@@ -618,8 +618,8 @@
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.5,
       "position": [
-        5980,
-        0
+        4320,
+        180
       ],
       "parameters": {
         "operation": "executeQuery",
@@ -641,7 +641,7 @@
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.5,
       "position": [
-        6240,
+        4560,
         0
       ],
       "parameters": {
@@ -664,8 +664,8 @@
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.5,
       "position": [
-        6500,
-        0
+        720,
+        -540
       ],
       "parameters": {
         "operation": "executeQuery",
@@ -687,8 +687,8 @@
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.2,
       "position": [
-        6760,
-        0
+        960,
+        -540
       ],
       "parameters": {
         "conditions": {
@@ -721,8 +721,8 @@
       "type": "n8n-nodes-base.noOp",
       "typeVersion": 1,
       "position": [
-        7020,
-        0
+        1200,
+        -540
       ],
       "parameters": {}
     }

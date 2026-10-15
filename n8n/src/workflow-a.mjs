@@ -3,11 +3,22 @@ const LIBS = ["html", "fetch", "rates", "criteria", "compile", "semantic", "gemi
 const PG = { postgres: { id: "", name: "RDS loans" } };
 const GEMINI = { httpHeaderAuth: { id: "", name: "Gemini API key" } };
 const API = "https://generativelanguage.googleapis.com/v1beta/models";
-let x = 0;
-const pos = () => [(x += 260), 0];
+// Readable layout for the canvas: [column, row] in grid units (row 0 = main path; +rows = side branches).
+const GRID = { x: 240, y: 180 };
+const LAYOUT = {
+  "Every day 08:30 IST": [0, 0], "Run now": [0, 1], "Load sources": [1, 0], "Each source": [2, 0],
+  "Fetch robots.txt": [3, 0], "Check robots": [4, 0], "Allowed?": [5, 0], "Record robots skip": [6, 2],
+  "Fetch page": [6, 0], "Analyse page": [7, 0], "Route": [8, 0],
+  "Move source": [9, -2], "Save rates": [9, -1], "Needs embeddings?": [9, 1],
+  "Prepare embeddings": [10, 2], "Embed leftovers": [11, 2], "Classify by meaning": [12, 2],
+  "Needs Gemini?": [13, 1], "Prepare Gemini": [14, 2], "Resolve with Gemini": [15, 2], "Resolve with Gemini (lite)": [16, 3],
+  "Finalize products": [17, 1], "Save products": [18, 1], "Record fetch": [19, 0],
+  "Finish run": [3, -3], "Products changed?": [4, -3], "Hand off to Workflow B (Plan 3)": [5, -3],
+};
+const pos = (name) => { const [c, r] = LAYOUT[name] ?? [0, 5]; return [c * GRID.x, r * GRID.y]; };
 
 const node = (name, type, typeVersion, parameters, extra = {}) =>
-  ({ id: name.toLowerCase().replace(/[^a-z0-9]+/g, "-"), name, type, typeVersion, position: pos(), parameters, ...extra });
+  ({ id: name.toLowerCase().replace(/[^a-z0-9]+/g, "-"), name, type, typeVersion, position: pos(name), parameters, ...extra });
 const code = (inline, name, body) => node(name, "n8n-nodes-base.code", 2,
   { mode: "runOnceForEachItem", jsCode: `${inline(LIBS)}\n// ---- node body ----\n${body}` });
 const pg = (name, query, param) => node(name, "n8n-nodes-base.postgres", 2.5,
@@ -25,7 +36,6 @@ const route = (values) => ({ rules: { values: values.map((v) => ({ conditions: {
   renameOutput: true, outputKey: v })) }, options: {} });
 
 export function workflowA({ inline }) {
-  x = 0;
   const nodes = [
     node("Every day 08:30 IST", "n8n-nodes-base.scheduleTrigger", 1.2, { rule: { interval: [{ field: "cronExpression", expression: "30 8 * * *" }] } }),
     node("Run now", "n8n-nodes-base.manualTrigger", 1, {}),
