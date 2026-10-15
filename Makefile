@@ -5,7 +5,7 @@ VENV ?= .venv
 PY := $(VENV)/bin/python
 TEST_ADMIN_URL ?= postgresql://test:test@localhost:55432/postgres
 
-.PHONY: venv test test-unit test-db-up test-db-down lint synth secrets package validate deploy migrate n8n-push ui-deploy n8n-tunnel
+.PHONY: venv test test-unit test-db-up test-db-down lint synth secrets package validate deploy migrate n8n-push ui-deploy n8n-tunnel workflows
 
 venv:
 	python3.12 -m venv $(VENV) && $(VENV)/bin/pip install -q -r requirements-dev.txt
@@ -61,3 +61,6 @@ n8n-tunnel:
 	$(AWS) ssm start-session --target $(call output,N8nInstanceId) \
 	  --document-name AWS-StartPortForwardingSession \
 	  --parameters '{"portNumber":["5678"],"localPortNumber":["5678"]}'
+
+workflows:
+	node scripts/build_workflows.mjs

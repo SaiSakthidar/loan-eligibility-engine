@@ -1,0 +1,1086 @@
+{
+  "name": "A — Product Discovery (crawler)",
+  "nodes": [
+    {
+      "id": "every-day-08-30-ist",
+      "name": "Every day 08:30 IST",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        260,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "30 8 * * *"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "run-now",
+      "name": "Run now",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        520,
+        0
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "load-sources",
+      "name": "Load sources",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        780,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT * FROM crawl_targets()",
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "",
+          "name": "RDS loans"
+        }
+      }
+    },
+    {
+      "id": "each-source",
+      "name": "Each source",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        1040,
+        0
+      ],
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      }
+    },
+    {
+      "id": "fetch-robots-txt",
+      "name": "Fetch robots.txt",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1300,
+        0
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.origin }}/robots.txt",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "User-Agent",
+              "value": "ClickPeLoanEngineBot/1.0 (+https://github.com/SaiSakthidar/loan-eligibility-engine)"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 10000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "text"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "check-robots",
+      "name": "Check robots",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1560,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Readable text from raw HTML without a DOM: n8n Code nodes have no HTML parser available.\nconst ENTITIES = { amp: \"&\", lt: \"<\", gt: \">\", quot: '\"', apos: \"'\", nbsp: \" \", rsquo: \"’\", lsquo: \"‘\",\n  rdquo: \"”\", ldquo: \"“\", ndash: \"–\", mdash: \"—\", hellip: \"…\", rupee: \"₹\" };\nconst DROP = /<(script|style|noscript|svg|nav|header|footer)\\b[\\s\\S]*?<\\/\\1\\s*>/gi;\nconst BLOCK = /<(p|li|td|th|h[1-4])\\b[^>]*>([\\s\\S]*?)<\\/\\1\\s*>/gi;\n\nfunction decodeEntities(s) {\n  return s.replace(/&(#x[0-9a-f]+|#\\d+|[a-z]+);/gi, (m, e) => {\n    if (e[0] === \"#\") {\n      const n = e[1].toLowerCase() === \"x\" ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);\n      return Number.isFinite(n) ? String.fromCodePoint(n) : m;\n    }\n    return ENTITIES[e.toLowerCase()] ?? m;\n  });\n}\n\nconst squash = (s) => s.replace(/\\s+/g, \" \").trim();\nconst textOf = (fragment) => squash(decodeEntities(fragment.replace(/<[^>]+>/g, \" \")));\n\n// Blocks of >= minWords words with their nearest preceding h1-h4 heading as `section`.\nfunction sectionedBlocks(html, minWords = 3) {\n  const body = html.replace(DROP, \" \");\n  const out = [], seen = new Set();\n  let section = \"\";\n  for (const m of body.matchAll(BLOCK)) {\n    const text = textOf(m[2]);\n    if (/^h[1-4]$/i.test(m[1])) section = text;\n    if (text.split(\" \").length >= minWords && !seen.has(text)) { seen.add(text); out.push({ text, section }); }\n  }\n  return out;\n}\n\nconst textBlocks = (html, minWords = 3) => sectionedBlocks(html, minWords).map((b) => b.text);\n\nfunction tables(html) {\n  const body = html.replace(DROP, \" \");\n  return [...body.matchAll(/<table\\b[\\s\\S]*?<\\/table\\s*>/gi)].map((t) =>\n    [...t[0].matchAll(/<tr\\b[\\s\\S]*?<\\/tr\\s*>/gi)]\n      .map((tr) => [...tr[0].matchAll(/<t[hd]\\b[^>]*>([\\s\\S]*?)<\\/t[hd]\\s*>/gi)].map((c) => textOf(c[1])))\n      .filter((row) => row.length));\n}\n\n\n// Polite fetching: robots.txt evaluation, content hashing, and response → action mapping.\nconst crypto = require(\"crypto\");\n\nconst USER_AGENT = \"ClickPeLoanEngineBot/1.0 (+https://github.com/SaiSakthidar/loan-eligibility-engine)\";\n\nfunction robotsGroups(txt) {\n  const groups = [];\n  let current = null, lastWasAgent = false;\n  for (const raw of String(txt || \"\").split(/\\r?\\n/)) {\n    const line = raw.replace(/#.*/, \"\").trim();\n    const m = line.match(/^([a-z-]+)\\s*:\\s*(.*)$/i);\n    if (!m) continue;\n    const key = m[1].toLowerCase(), value = m[2].trim();\n    if (key === \"user-agent\") {\n      if (!lastWasAgent) { current = { agents: [], rules: [] }; groups.push(current); }\n      current.agents.push(value.toLowerCase());\n      lastWasAgent = true;\n    } else {\n      lastWasAgent = false;\n      if (current && (key === \"allow\" || key === \"disallow\")) current.rules.push({ allow: key === \"allow\", path: value });\n    }\n  }\n  return groups;\n}\n\nfunction patternToRegex(path) {\n  const escaped = path.replace(/[.+?^${}()|[\\]\\\\]/g, \"\\\\$&\").replace(/\\*/g, \".*\");\n  return new RegExp(\"^\" + (escaped.endsWith(\"\\\\$\") ? escaped.slice(0, -2) + \"$\" : escaped));\n}\n\nfunction isAllowed(robotsTxt, url, agent = USER_AGENT) {\n  const groups = robotsGroups(robotsTxt);\n  const token = agent.split(\"/\")[0].toLowerCase();\n  const group = groups.find((g) => g.agents.some((a) => a !== \"*\" && token.startsWith(a)))\n             || groups.find((g) => g.agents.includes(\"*\"));\n  if (!group) return true;\n  const u = new URL(url), target = u.pathname + u.search;\n  let best = null;\n  for (const r of group.rules) {\n    if (r.path === \"\") continue;                       // \"Disallow:\" with no path allows everything\n    if (patternToRegex(r.path).test(target) && (!best || r.path.length > best.path.length\n        || (r.path.length === best.path.length && r.allow))) best = r;\n  }\n  return best ? best.allow : true;\n}\n\nconst contentHash = (blocks) => crypto.createHash(\"sha256\").update(blocks.join(\"\\n\")).digest(\"hex\");\n\nfunction readResponse(source, response) {\n  const status = Number(response.statusCode);\n  const headers = Object.fromEntries(Object.entries(response.headers || {}).map(([k, v]) => [k.toLowerCase(), v]));\n  if (status === 304) return { action: \"not_modified\" };\n  if (status >= 300 && status < 400 && headers.location) {\n    return { action: \"moved\", location: new URL(headers.location, source.url).toString() };\n  }\n  return status >= 200 && status < 300 ? { action: \"ok\" } : { action: \"error\" };\n}\n\n\n// Interest-rate and processing-fee phrases → numbers (aggregator tables and lender pages).\nconst RATE_RANGE = [5, 45];\nconst pctValues = (t) => [...t.matchAll(/(\\d{1,2}(?:\\.\\d{1,2})?)\\s*%/g)].map((m) => Number(m[1]));\nconst firstSentenceWithPct = (t) => (t.split(/(?<=\\.)\\s+/).find((s) => /\\d\\s*%/.test(s)) || t).trim();\n\nfunction parseRate(text) {\n  const t = text.replace(/\\*/g, \"\");\n  const pcts = pctValues(t).filter((v) => v >= RATE_RANGE[0] && v <= RATE_RANGE[1]);\n  if (!pcts.length) return null;\n  const rangeLike = /\\bto\\b|-|–/.test(t) && pcts.length >= 2;\n  const fixed = t.match(/fixed[^%]*?(\\d{1,2}(?:\\.\\d{1,2})?)\\s*%/i);\n  if (fixed && !rangeLike) return { rate_min: Number(fixed[1]), rate_max: null };   // personal loans are fixed-rate\n  return { rate_min: Math.min(...pcts), rate_max: rangeLike ? Math.max(...pcts) : null };\n}\n\nfunction parseFee(text) {\n  const t = text.replace(/\\*/g, \"\");\n  const gst = /\\+\\s*gst|plus (?:applicable )?(?:gst|taxes)/i.test(t);\n  if (/\\bnil\\b|zero processing/i.test(t)) return { fee_pct: 0, fee_flat: null, fee_plus_gst: false };\n  const pcts = pctValues(t).filter((v) => v <= 10);\n  if (pcts.length) return { fee_pct: Math.max(...pcts), fee_flat: null, fee_plus_gst: gst };   // conservative: worst case\n  const flat = t.match(/(?:rs\\.?|₹|inr)\\s?([\\d,]{3,})/i);\n  return flat ? { fee_pct: null, fee_flat: Number(flat[1].replace(/,/g, \"\")), fee_plus_gst: gst } : null;\n}\n\nfunction parseRateTable(rows) {\n  const header = (rows[0] || []).map((c) => c.toLowerCase());\n  const iLender = header.findIndex((c) => /bank|lender|name/.test(c));\n  const iRate = header.findIndex((c) => /interest|rate/.test(c));\n  const iFee = header.findIndex((c) => /processing|fee/.test(c));\n  if (iLender < 0 || iRate < 0) return [];\n  return rows.slice(1).map((r) => {\n    const rate = parseRate(r[iRate] || \"\");\n    if (!rate) return null;\n    const fee = iFee >= 0 ? parseFee(r[iFee] || \"\") : null;\n    return { lender: r[iLender], ...rate, ...(fee || { fee_pct: null, fee_flat: null, fee_plus_gst: false }),\n             quote: r.join(\" | \") };\n  }).filter(Boolean);\n}\n\nfunction parseKeyValueRates(rows) {\n  let rate = null, fee = null, quotes = [];\n  for (const [key, value] of rows.filter((r) => r.length >= 2)) {\n    if (!rate && /interest rate/i.test(key)) { rate = parseRate(value); if (rate) quotes.push(`${key} ${value}`); }\n    if (!fee && /processing/i.test(key)) { fee = parseFee(value); if (fee) quotes.push(`${key} ${value}`); }\n  }\n  return rate ? { ...rate, ...(fee || { fee_pct: null, fee_flat: null, fee_plus_gst: false }), quote: quotes.join(\" | \") } : null;\n}\n\nconst EXAMPLE = /let['’]s say|for (?:instance|example)|suppose|calculate|total interest/i;\nfunction parseRateProse(blocks) {\n  for (const b of blocks) {\n    if (EXAMPLE.test(b) || !/interest rate/i.test(b)) continue;\n    const rate = parseRate(b);\n    if (rate) return { ...rate, quote: firstSentenceWithPct(b) };\n  }\n  return null;\n}\n\n\n// Regex-first classification of one eligibility sentence into typed rules.\nconst SOFT = /\\b(prefer(?:red)?|ideal(?:ly)?|favou?rable|generally|around|typically|recommended|good|higher chances|improves?)\\b/i;\nconst EXCLUDES_SE = /self[- ]employed[^.]*\\b(?:are not|is not|not eligible|ineligible|cannot)\\b|\\b(?:does not|do not|doesn't) offer[^.]*self[- ]employed/i;\nconst ALLOWS_SE = /self[- ]employed[^.]*\\b(?:are|is|may be|can be)\\s+(?:also\\s+)?eligible|salaried\\s*(?:or|and|\\/)\\s*self[- ]employed|self[- ]employed\\s*(?:or|and|\\/)\\s*salaried/i;\nconst SALARIED_EMPLOYER = /\\b(MNC|private limited|public limited|public sector|PSU|government)\\b/i;\nconst UNKNOWN_DATA = /work experience|years? (?:of )?(?:employment|in business)|employed for at least|business vintage|functioning business|\\bITR\\b|income tax return|current (?:job|employer|company)|residence stability|co-applicant|existing (?:obligations|EMIs?|debts?)|debt-to-income|FOIR/i;\nconst SIGNAL = /cibil|credit score|\\bage\\b|aged|years|income|salary|salaried|self[- ]employed|employ/i;\nconst num = (s) => Number(String(s).replace(/,/g, \"\"));\n\nfunction segmentOf(text) {\n  const se = /self[- ]employed/i.test(text), sal = /\\bsalaried\\b/i.test(text);\n  return se && !sal ? \"self_employed\" : sal && !se ? \"salaried\" : undefined;\n}\n\nfunction classify(sentence, section = \"\") {\n  const s = sentence, rules = [], seg = segmentOf(s) || segmentOf(section);\n  // segment: omitted → sentence segment; null → explicitly unsegmented (a passed `undefined` would re-trigger the default)\n  const add = (field, value, confidence = \"stated\", segment = seg) =>\n    rules.push(segment ? { field, value, confidence, segment } : { field, value, confidence });\n\n  const credit = s.match(/(?:cibil|credit score)[^.]*?\\b([3-9]\\d\\d)\\b/i);\n  if (credit) add(\"credit_min\", num(credit[1]), SOFT.test(s) ? \"inferred\" : \"stated\", null);\n\n  const maturity = s.match(/(?:age at (?:the time of )?(?:loan )?maturity|(?:age )?at the end of (?:the )?(?:loan )?tenure)[^.]*?(\\d{2})/i);\n  if (maturity) add(\"max_age_at_maturity\", num(maturity[1]));\n\n  const perSeg = [...s.matchAll(/(\\d{2})\\s*years?\\s*for\\s*(salaried|self[- ]employed)/gi)];\n  for (const m of perSeg) add(\"age_min\", num(m[1]), \"stated\", /self/i.test(m[2]) ? \"self_employed\" : \"salaried\");\n  if (!perSeg.length) {\n    const range = s.match(/\\b(\\d{2})\\s*(?:years?)?\\s*(?:to|-|–|and)\\s*(?:the maximum age of\\s*)?(\\d{2})\\s*years/i);\n    if (range && /\\bage|aged|years old/i.test(s) && !maturity) { add(\"age_min\", num(range[1])); add(\"age_max\", num(range[2])); }\n    else {\n      const min = s.match(/minimum age[^.]*?(\\d{2})|age[^.]*?minimum[^.]*?(\\d{2})|age (?:should be|of)\\s*(\\d{2})/i);\n      if (min) add(\"age_min\", num(min[1] || min[2] || min[3]));\n      const max = !maturity && s.match(/maximum age[^.]*?(\\d{2})/i);\n      if (max) add(\"age_max\", num(max[1]));\n    }\n  }\n\n  const amounts = [...s.matchAll(/(?:income|salary)[^.₹]*?(?:₹|rs\\.?|inr)\\s?([\\d,]{4,})(?:[^.₹]*?(?:to|up to|-)\\s*(?:₹|rs\\.?|inr)\\s?([\\d,]{4,}))?/gi)];\n  if (amounts.length) {\n    const values = amounts.flatMap((m) => [m[1], m[2]].filter(Boolean).map(num));\n    add(\"income_min\", Math.max(...values), values.length > 1 ? \"inferred\" : \"stated\");\n  }\n\n  if (EXCLUDES_SE.test(s)) add(\"exclude_employment\", \"self_employed\", \"stated\", null);\n  else if (ALLOWS_SE.test(s)) add(\"allow_employment\", [\"salaried\", \"self_employed\"], \"stated\", null);\n  else if (SALARIED_EMPLOYER.test(s) && /employ/i.test(s)) add(\"allow_employment\", [\"salaried\"], \"stated\", null);\n\n  const notes = UNKNOWN_DATA.test(s) ? [s] : [];\n  const category = rules.length ? \"hard_rule\" : notes.length ? \"needs_unknown_data\" : null;\n  return category && { category, rules, notes, quote: s, section, classified_by: \"regex\" };\n}\n\nconst isCandidate = (text) => SIGNAL.test(text) && text.length <= 400 && !text.trim().endsWith(\"?\");\n\n\n// Classified sentences → product variants (one per employment segment) + conflicts for escalation.\nconst NOISE = /\\b(tips?|boost|improve|increase|insurance|floater|child|calculator|blog|for instance|for example|let['’]s say|suppose|you can get|loans? (?:of|up to) ₹|loan amount)\\b/i;\nconst SANITY = { credit_min: [300, 900], income_min: [1000, 10000000], age_min: [18, 80], age_max: [18, 80], max_age_at_maturity: [18, 80] };\nconst MIN_FIELDS = new Set([\"credit_min\", \"income_min\", \"age_min\"]);\nconst inRange = (field, v) => Number.isFinite(v) && v >= SANITY[field][0] && v <= SANITY[field][1];\n\nfunction vote(rules, field) {\n  const stated = rules.filter((r) => r.confidence === \"stated\"), pool = stated.length ? stated : rules;\n  const counts = new Map();\n  for (const r of pool) counts.set(r.value, (counts.get(r.value) || 0) + 1);\n  const top = Math.max(...counts.values());\n  const tied = [...counts].filter(([, n]) => n === top).map(([v]) => v);\n  return { value: MIN_FIELDS.has(field) ? Math.max(...tied) : Math.min(...tied),\n           confidence: stated.length ? \"stated\" : \"inferred\", quotes: [...new Set(pool.map((r) => r.quote))] };\n}\n\nfunction compileProduct(classified) {\n  const kept = classified.filter((c) => c && !NOISE.test(c.quote));\n  const rules = kept.filter((c) => c.category === \"hard_rule\")\n    .flatMap((c) => c.rules.map((r) => ({ ...r, quote: c.quote })))\n    .filter((r) => !(r.field in SANITY) || inRange(r.field, r.value));\n  const notes = [...new Set(kept.flatMap((c) => c.notes))];\n  const excluded = new Set(rules.filter((r) => r.field === \"exclude_employment\").map((r) => r.value));\n  const allowed = new Set(rules.filter((r) => r.field === \"allow_employment\").flatMap((r) => r.value));\n  const employmentStated = allowed.size > 0 || excluded.size > 0;\n  if (allowed.size === 0) allowed.add(\"salaried\");               // bank personal-loan norm when the page is silent\n  for (const e of excluded) allowed.delete(e);\n\n  const variants = [], conflicts = [];\n  for (const segment of [...allowed].sort()) {\n    const fields = {};\n    for (const field of Object.keys(SANITY)) {\n      const own = rules.filter((r) => r.field === field && r.segment === segment);\n      const global = rules.filter((r) => r.field === field && !r.segment);\n      const pick = own.length ? own : global;\n      if (!pick.length) continue;\n      fields[field] = vote(pick, field);\n      const stated = pick.filter((r) => r.confidence === \"stated\");\n      if (new Set(stated.map((r) => r.value)).size > 1) {\n        conflicts.push({ segment, field, candidates: stated.map((r) => ({ value: r.value, quote: r.quote })) });\n      }\n    }\n    const inferred = !employmentStated || Object.values(fields).some((f) => f.confidence === \"inferred\");\n    variants.push({ segment, product_name: \"Personal Loan\", fields,\n                    employment_confidence: employmentStated ? \"stated\" : \"inferred\",\n                    criteria_confidence: inferred ? \"inferred\" : \"stated\", notes });\n  }\n  return { variants, conflicts };\n}\n\n\n// Embedding rung of the ladder: leftover sentences regex could not classify → note vs noise.\nconst EMBED_MODEL = \"models/gemini-embedding-2\";\nconst PROTOTYPES = {\n  needs_unknown_data: [\n    \"Applicants must have at least two years of work experience\",\n    \"Self-employed applicants need two years of income tax returns\",\n    \"The business should have been operational for at least three years\",\n    \"You must have been with your current employer for at least six months\",\n    \"Your existing EMIs and financial obligations affect eligibility\",\n    \"Applicants must be graduates or hold a diploma\",\n    \"You should have lived at your current residence for at least one year\",\n    \"A co-applicant may be required for higher loan amounts\",\n  ],\n  noise: [\n    \"Apply online in minutes and get instant approval\",\n    \"Get the best personal loan offers with attractive interest rates\",\n    \"Use our EMI calculator to plan your repayments\",\n    \"Download the app to track your loan application\",\n    \"Personal loans can be used for travel, weddings or medical emergencies\",\n    \"Contact customer care for any queries\",\n  ],\n};\nconst ORDER = [...PROTOTYPES.needs_unknown_data.map(() => \"needs_unknown_data\"), ...PROTOTYPES.noise.map(() => \"noise\")];\n\nfunction cosine(a, b) {\n  let dot = 0, na = 0, nb = 0;\n  for (let i = 0; i < a.length; i++) { dot += a[i] * b[i]; na += a[i] * a[i]; nb += b[i] * b[i]; }\n  return na && nb ? dot / Math.sqrt(na * nb) : 0;\n}\n\nconst buildEmbedRequest = (sentences) => ({\n  requests: [...PROTOTYPES.needs_unknown_data, ...PROTOTYPES.noise, ...sentences]\n    .map((text) => ({ model: EMBED_MODEL, content: { parts: [{ text }] } })),\n});\n\nfunction classifyByMeaning(sentences, embedResponse, { minScore = 0.55, minMargin = 0.03 } = {}) {\n  const vecs = embedResponse.embeddings.map((e) => e.values);\n  const protos = vecs.slice(0, ORDER.length), mine = vecs.slice(ORDER.length);\n  return sentences.map((text, i) => {\n    const best = {};\n    protos.forEach((p, j) => { const s = cosine(mine[i], p); best[ORDER[j]] = Math.max(best[ORDER[j]] ?? -1, s); });\n    const unknown = best.needs_unknown_data, noise = best.noise;\n    const category = unknown >= minScore && unknown - noise >= minMargin ? \"needs_unknown_data\" : \"noise\";\n    return { text, category, score: Number(Math.max(unknown, noise).toFixed(3)), classified_by: \"embedding\" };\n  });\n}\n\nfunction dedupeNotes(notes, vectors, threshold = 0.92) {\n  const keep = [];\n  notes.forEach((n, i) => { if (!keep.some((k) => cosine(vectors[k], vectors[i]) >= threshold)) keep.push(i); });\n  return keep.map((i) => notes[i]);\n}\n\n\n// LLM rung of the ladder: resolve conflicting extracted values, then verify the answer against the page.\n\nconst GEMINI_MODELS = { primary: \"gemini-3.5-flash\", fallback: \"gemini-3.5-flash-lite\" };\nconst norm = (s) => String(s).toLowerCase().replace(/[’‘]/g, \"'\").replace(/[–—]/g, \"-\").replace(/\\s+/g, \" \").trim();\n\nfunction buildResolveRequest(lender, conflicts, pageText) {\n  const prompt = [\n    `You are checking personal-loan eligibility criteria published by ${lender}.`,\n    \"For each conflict below, choose the ONE candidate value that applies to the given applicant segment.\",\n    \"Use only the page excerpt. Copy the exact supporting sentence from the excerpt into `quote`.\",\n    \"If the excerpt does not decide it, omit that conflict.\",\n    \"\",\n    \"CONFLICTS:\", JSON.stringify(conflicts),\n    \"\",\n    \"PAGE EXCERPT:\", pageText.slice(0, 12000),\n  ].join(\"\\n\");\n  return {\n    contents: [{ role: \"user\", parts: [{ text: prompt }] }],\n    generationConfig: {\n      temperature: 0,\n      responseMimeType: \"application/json\",\n      responseSchema: {\n        type: \"OBJECT\",\n        properties: { resolutions: { type: \"ARRAY\", items: { type: \"OBJECT\", required: [\"segment\", \"field\", \"value\", \"quote\"],\n          properties: { segment: { type: \"STRING\" }, field: { type: \"STRING\" }, value: { type: \"NUMBER\" }, quote: { type: \"STRING\" } } } } },\n        required: [\"resolutions\"],\n      },\n    },\n  };\n}\n\nfunction parseResolutions(response) {\n  try {\n    const text = response?.candidates?.[0]?.content?.parts?.map((p) => p.text || \"\").join(\"\") || \"\";\n    return JSON.parse(text).resolutions || [];\n  } catch { return []; }\n}\n\nfunction applyResolution(compiled, conflicts, response, pageText) {\n  const page = norm(pageText);\n  const variants = structuredClone(compiled.variants);\n  const rejected = [];\n  let accepted = 0;\n  for (const r of parseResolutions(response)) {\n    const conflict = conflicts.find((c) => c.segment === r.segment && c.field === r.field);\n    const variant = variants.find((v) => v.segment === r.segment);\n    let reason = null;\n    if (!conflict || !variant) reason = \"unknown conflict\";\n    else if (!page.includes(norm(r.quote))) reason = \"quote not found on page\";\n    else if (!(r.field in SANITY) || r.value < SANITY[r.field][0] || r.value > SANITY[r.field][1]) reason = \"value out of range\";\n    else if (!conflict.candidates.some((c) => c.value === r.value)) reason = \"value not among candidates\";\n    if (reason) { rejected.push({ segment: r.segment, field: r.field, reason }); continue; }\n    variant.fields[r.field] = { value: r.value, confidence: \"stated\", quotes: [r.quote], resolved_by: \"llm\" };\n    accepted += 1;\n  }\n  return { variants, accepted, rejected };\n}\n\n\n// Code-node entry points. Each takes and returns plain JSON so n8n wiring stays trivial.\n\n\n\n\n\n\n\nconst record = (source, response, outcome, hash = null, stats = {}) => ({\n  source_id: source.source_id, http_status: response ? Number(response.statusCode) : null, outcome,\n  etag: response?.headers?.etag ?? null, last_modified: response?.headers?.[\"last-modified\"] ?? null,\n  content_hash: hash, stats,\n});\n\nfunction checkRobots(source, robotsText) {\n  const allowed = isAllowed(robotsText, source.url);\n  return allowed ? { ...source, allowed } : { ...source, allowed, record: record(source, null, \"robots_disallowed\") };\n}\n\nfunction analysePage(source, response) {\n  const r = readResponse(source, response);\n  if (r.action === \"moved\") return { source, action: \"moved\", move: { source_id: source.source_id, url: r.location },\n                                     fetch: record(source, response, \"moved\") };\n  if (r.action !== \"ok\") return { source, action: \"record_only\",\n                                  fetch: record(source, response, r.action === \"not_modified\" ? \"not_modified\" : \"error\") };\n\n  const html = String(response.body || \"\");\n  const blocks = sectionedBlocks(html);\n  const hash = contentHash(blocks.map((b) => b.text));\n  if (hash === source.content_hash) return { source, action: \"record_only\", fetch: record(source, response, \"unchanged\", hash) };\n\n  if (source.kind !== \"lender_eligibility\") {\n    const tbls = tables(html);\n    const rows = source.kind === \"aggregator_rates\"\n      ? tbls.map(parseRateTable).find((rws) => rws.length) || []\n      : [parseKeyValueRates(tbls.flat()) || parseRateProse(blocks.map((b) => b.text))].filter(Boolean);\n    const outcome = rows.length ? \"parsed\" : \"error\";\n    return { source, action: rows.length ? \"save_rates\" : \"record_only\", rates: { source_id: source.source_id, rows },\n             fetch: record(source, response, outcome, hash, { rate_rows: rows.length }) };\n  }\n\n  const candidates = blocks.filter((b) => isCandidate(b.text));\n  const classified = candidates.map((b) => classify(b.text, b.section));\n  const unclassified = candidates.filter((_, i) => !classified[i]).map((b) => b.text);\n  const { variants, conflicts } = compileProduct(classified);\n  return {\n    source, action: \"eligibility\",\n    analysis: { compiled: { variants }, conflicts, classified: classified.filter(Boolean), unclassified,\n                pageText: blocks.map((b) => `${b.section} ${b.text}`).join(\"\\n\") },\n    fetch: record(source, response, \"parsed\", hash, { blocks: blocks.length, candidates: candidates.length,\n                                                       regex: classified.filter(Boolean).length,\n                                                       unclassified: unclassified.length, conflicts: conflicts.length }),\n  };\n}\n\nconst needsEmbeddings = (a) => a.analysis.unclassified.length > 0;\nconst embedRequest = (a) => buildEmbedRequest(a.analysis.unclassified);\n\nfunction attachMeaning(a, embedResponse) {\n  const meaning = classifyByMeaning(a.analysis.unclassified, embedResponse);\n  const offset = embedResponse.embeddings.length - a.analysis.unclassified.length;\n  const vectors = embedResponse.embeddings.slice(offset).map((e) => e.values);\n  const newNotes = meaning.filter((m) => m.category === \"needs_unknown_data\").map((m) => m.text);\n  const noteVectors = newNotes.map((t) => vectors[a.analysis.unclassified.indexOf(t)]);\n  const deduped = dedupeNotes(newNotes, noteVectors);\n  const variants = a.analysis.compiled.variants.map((v) => ({ ...v, notes: [...new Set([...v.notes, ...deduped])] }));\n  return { ...a, analysis: { ...a.analysis, compiled: { variants }, meaning } };\n}\n\nconst needsGemini = (a) => a.analysis.conflicts.length > 0;\nconst geminiRequest = (a, lenderName) => buildResolveRequest(lenderName, a.analysis.conflicts, a.analysis.pageText);\n\nfunction finalizeProducts(a, geminiResponse) {\n  const resolved = geminiResponse && needsGemini(a)\n    ? applyResolution(a.analysis.compiled, a.analysis.conflicts, geminiResponse, a.analysis.pageText)\n    : { variants: a.analysis.compiled.variants, accepted: 0, rejected: [] };\n  const criteria = [\n    ...a.analysis.classified.map((c) => ({ text: c.quote, section: c.section || \"\", category: c.category,\n                                          classified_by: \"regex\", rules: c.rules })),\n    ...(a.analysis.meaning || []).map((m) => ({ text: m.text, section: \"\", category: m.category,\n                                               classified_by: \"embedding\", rules: [] })),\n  ];\n  return {\n    save: { source_id: a.source.source_id, url: a.source.url, variants: resolved.variants, criteria },\n    stats: { ...a.fetch.stats, llm_accepted: resolved.accepted, llm_rejected: resolved.rejected.length },\n  };\n}\n\n\n// ---- node body ----\nconst src = $('Each source').item.json;\nreturn { json: checkRobots(src, $json.statusCode === 200 ? $json.body : '') };"
+      }
+    },
+    {
+      "id": "allowed-",
+      "name": "Allowed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1820,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.allowed }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "record-robots-skip",
+      "name": "Record robots skip",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        2080,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT record_fetch($1::jsonb)",
+        "options": {
+          "queryReplacement": "={{ JSON.stringify($json.record) }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "",
+          "name": "RDS loans"
+        }
+      }
+    },
+    {
+      "id": "fetch-page",
+      "name": "Fetch page",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2340,
+        0
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $('Each source').item.json.url }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "User-Agent",
+              "value": "ClickPeLoanEngineBot/1.0 (+https://github.com/SaiSakthidar/loan-eligibility-engine)"
+            },
+            {
+              "name": "If-None-Match",
+              "value": "={{ $('Each source').item.json.etag || '' }}"
+            },
+            {
+              "name": "If-Modified-Since",
+              "value": "={{ $('Each source').item.json.last_modified || '' }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 20000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "text"
+            }
+          }
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "analyse-page",
+      "name": "Analyse page",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2600,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Readable text from raw HTML without a DOM: n8n Code nodes have no HTML parser available.\nconst ENTITIES = { amp: \"&\", lt: \"<\", gt: \">\", quot: '\"', apos: \"'\", nbsp: \" \", rsquo: \"’\", lsquo: \"‘\",\n  rdquo: \"”\", ldquo: \"“\", ndash: \"–\", mdash: \"—\", hellip: \"…\", rupee: \"₹\" };\nconst DROP = /<(script|style|noscript|svg|nav|header|footer)\\b[\\s\\S]*?<\\/\\1\\s*>/gi;\nconst BLOCK = /<(p|li|td|th|h[1-4])\\b[^>]*>([\\s\\S]*?)<\\/\\1\\s*>/gi;\n\nfunction decodeEntities(s) {\n  return s.replace(/&(#x[0-9a-f]+|#\\d+|[a-z]+);/gi, (m, e) => {\n    if (e[0] === \"#\") {\n      const n = e[1].toLowerCase() === \"x\" ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);\n      return Number.isFinite(n) ? String.fromCodePoint(n) : m;\n    }\n    return ENTITIES[e.toLowerCase()] ?? m;\n  });\n}\n\nconst squash = (s) => s.replace(/\\s+/g, \" \").trim();\nconst textOf = (fragment) => squash(decodeEntities(fragment.replace(/<[^>]+>/g, \" \")));\n\n// Blocks of >= minWords words with their nearest preceding h1-h4 heading as `section`.\nfunction sectionedBlocks(html, minWords = 3) {\n  const body = html.replace(DROP, \" \");\n  const out = [], seen = new Set();\n  let section = \"\";\n  for (const m of body.matchAll(BLOCK)) {\n    const text = textOf(m[2]);\n    if (/^h[1-4]$/i.test(m[1])) section = text;\n    if (text.split(\" \").length >= minWords && !seen.has(text)) { seen.add(text); out.push({ text, section }); }\n  }\n  return out;\n}\n\nconst textBlocks = (html, minWords = 3) => sectionedBlocks(html, minWords).map((b) => b.text);\n\nfunction tables(html) {\n  const body = html.replace(DROP, \" \");\n  return [...body.matchAll(/<table\\b[\\s\\S]*?<\\/table\\s*>/gi)].map((t) =>\n    [...t[0].matchAll(/<tr\\b[\\s\\S]*?<\\/tr\\s*>/gi)]\n      .map((tr) => [...tr[0].matchAll(/<t[hd]\\b[^>]*>([\\s\\S]*?)<\\/t[hd]\\s*>/gi)].map((c) => textOf(c[1])))\n      .filter((row) => row.length));\n}\n\n\n// Polite fetching: robots.txt evaluation, content hashing, and response → action mapping.\nconst crypto = require(\"crypto\");\n\nconst USER_AGENT = \"ClickPeLoanEngineBot/1.0 (+https://github.com/SaiSakthidar/loan-eligibility-engine)\";\n\nfunction robotsGroups(txt) {\n  const groups = [];\n  let current = null, lastWasAgent = false;\n  for (const raw of String(txt || \"\").split(/\\r?\\n/)) {\n    const line = raw.replace(/#.*/, \"\").trim();\n    const m = line.match(/^([a-z-]+)\\s*:\\s*(.*)$/i);\n    if (!m) continue;\n    const key = m[1].toLowerCase(), value = m[2].trim();\n    if (key === \"user-agent\") {\n      if (!lastWasAgent) { current = { agents: [], rules: [] }; groups.push(current); }\n      current.agents.push(value.toLowerCase());\n      lastWasAgent = true;\n    } else {\n      lastWasAgent = false;\n      if (current && (key === \"allow\" || key === \"disallow\")) current.rules.push({ allow: key === \"allow\", path: value });\n    }\n  }\n  return groups;\n}\n\nfunction patternToRegex(path) {\n  const escaped = path.replace(/[.+?^${}()|[\\]\\\\]/g, \"\\\\$&\").replace(/\\*/g, \".*\");\n  return new RegExp(\"^\" + (escaped.endsWith(\"\\\\$\") ? escaped.slice(0, -2) + \"$\" : escaped));\n}\n\nfunction isAllowed(robotsTxt, url, agent = USER_AGENT) {\n  const groups = robotsGroups(robotsTxt);\n  const token = agent.split(\"/\")[0].toLowerCase();\n  const group = groups.find((g) => g.agents.some((a) => a !== \"*\" && token.startsWith(a)))\n             || groups.find((g) => g.agents.includes(\"*\"));\n  if (!group) return true;\n  const u = new URL(url), target = u.pathname + u.search;\n  let best = null;\n  for (const r of group.rules) {\n    if (r.path === \"\") continue;                       // \"Disallow:\" with no path allows everything\n    if (patternToRegex(r.path).test(target) && (!best || r.path.length > best.path.length\n        || (r.path.length === best.path.length && r.allow))) best = r;\n  }\n  return best ? best.allow : true;\n}\n\nconst contentHash = (blocks) => crypto.createHash(\"sha256\").update(blocks.join(\"\\n\")).digest(\"hex\");\n\nfunction readResponse(source, response) {\n  const status = Number(response.statusCode);\n  const headers = Object.fromEntries(Object.entries(response.headers || {}).map(([k, v]) => [k.toLowerCase(), v]));\n  if (status === 304) return { action: \"not_modified\" };\n  if (status >= 300 && status < 400 && headers.location) {\n    return { action: \"moved\", location: new URL(headers.location, source.url).toString() };\n  }\n  return status >= 200 && status < 300 ? { action: \"ok\" } : { action: \"error\" };\n}\n\n\n// Interest-rate and processing-fee phrases → numbers (aggregator tables and lender pages).\nconst RATE_RANGE = [5, 45];\nconst pctValues = (t) => [...t.matchAll(/(\\d{1,2}(?:\\.\\d{1,2})?)\\s*%/g)].map((m) => Number(m[1]));\nconst firstSentenceWithPct = (t) => (t.split(/(?<=\\.)\\s+/).find((s) => /\\d\\s*%/.test(s)) || t).trim();\n\nfunction parseRate(text) {\n  const t = text.replace(/\\*/g, \"\");\n  const pcts = pctValues(t).filter((v) => v >= RATE_RANGE[0] && v <= RATE_RANGE[1]);\n  if (!pcts.length) return null;\n  const rangeLike = /\\bto\\b|-|–/.test(t) && pcts.length >= 2;\n  const fixed = t.match(/fixed[^%]*?(\\d{1,2}(?:\\.\\d{1,2})?)\\s*%/i);\n  if (fixed && !rangeLike) return { rate_min: Number(fixed[1]), rate_max: null };   // personal loans are fixed-rate\n  return { rate_min: Math.min(...pcts), rate_max: rangeLike ? Math.max(...pcts) : null };\n}\n\nfunction parseFee(text) {\n  const t = text.replace(/\\*/g, \"\");\n  const gst = /\\+\\s*gst|plus (?:applicable )?(?:gst|taxes)/i.test(t);\n  if (/\\bnil\\b|zero processing/i.test(t)) return { fee_pct: 0, fee_flat: null, fee_plus_gst: false };\n  const pcts = pctValues(t).filter((v) => v <= 10);\n  if (pcts.length) return { fee_pct: Math.max(...pcts), fee_flat: null, fee_plus_gst: gst };   // conservative: worst case\n  const flat = t.match(/(?:rs\\.?|₹|inr)\\s?([\\d,]{3,})/i);\n  return flat ? { fee_pct: null, fee_flat: Number(flat[1].replace(/,/g, \"\")), fee_plus_gst: gst } : null;\n}\n\nfunction parseRateTable(rows) {\n  const header = (rows[0] || []).map((c) => c.toLowerCase());\n  const iLender = header.findIndex((c) => /bank|lender|name/.test(c));\n  const iRate = header.findIndex((c) => /interest|rate/.test(c));\n  const iFee = header.findIndex((c) => /processing|fee/.test(c));\n  if (iLender < 0 || iRate < 0) return [];\n  return rows.slice(1).map((r) => {\n    const rate = parseRate(r[iRate] || \"\");\n    if (!rate) return null;\n    const fee = iFee >= 0 ? parseFee(r[iFee] || \"\") : null;\n    return { lender: r[iLender], ...rate, ...(fee || { fee_pct: null, fee_flat: null, fee_plus_gst: false }),\n             quote: r.join(\" | \") };\n  }).filter(Boolean);\n}\n\nfunction parseKeyValueRates(rows) {\n  let rate = null, fee = null, quotes = [];\n  for (const [key, value] of rows.filter((r) => r.length >= 2)) {\n    if (!rate && /interest rate/i.test(key)) { rate = parseRate(value); if (rate) quotes.push(`${key} ${value}`); }\n    if (!fee && /processing/i.test(key)) { fee = parseFee(value); if (fee) quotes.push(`${key} ${value}`); }\n  }\n  return rate ? { ...rate, ...(fee || { fee_pct: null, fee_flat: null, fee_plus_gst: false }), quote: quotes.join(\" | \") } : null;\n}\n\nconst EXAMPLE = /let['’]s say|for (?:instance|example)|suppose|calculate|total interest/i;\nfunction parseRateProse(blocks) {\n  for (const b of blocks) {\n    if (EXAMPLE.test(b) || !/interest rate/i.test(b)) continue;\n    const rate = parseRate(b);\n    if (rate) return { ...rate, quote: firstSentenceWithPct(b) };\n  }\n  return null;\n}\n\n\n// Regex-first classification of one eligibility sentence into typed rules.\nconst SOFT = /\\b(prefer(?:red)?|ideal(?:ly)?|favou?rable|generally|around|typically|recommended|good|higher chances|improves?)\\b/i;\nconst EXCLUDES_SE = /self[- ]employed[^.]*\\b(?:are not|is not|not eligible|ineligible|cannot)\\b|\\b(?:does not|do not|doesn't) offer[^.]*self[- ]employed/i;\nconst ALLOWS_SE = /self[- ]employed[^.]*\\b(?:are|is|may be|can be)\\s+(?:also\\s+)?eligible|salaried\\s*(?:or|and|\\/)\\s*self[- ]employed|self[- ]employed\\s*(?:or|and|\\/)\\s*salaried/i;\nconst SALARIED_EMPLOYER = /\\b(MNC|private limited|public limited|public sector|PSU|government)\\b/i;\nconst UNKNOWN_DATA = /work experience|years? (?:of )?(?:employment|in business)|employed for at least|business vintage|functioning business|\\bITR\\b|income tax return|current (?:job|employer|company)|residence stability|co-applicant|existing (?:obligations|EMIs?|debts?)|debt-to-income|FOIR/i;\nconst SIGNAL = /cibil|credit score|\\bage\\b|aged|years|income|salary|salaried|self[- ]employed|employ/i;\nconst num = (s) => Number(String(s).replace(/,/g, \"\"));\n\nfunction segmentOf(text) {\n  const se = /self[- ]employed/i.test(text), sal = /\\bsalaried\\b/i.test(text);\n  return se && !sal ? \"self_employed\" : sal && !se ? \"salaried\" : undefined;\n}\n\nfunction classify(sentence, section = \"\") {\n  const s = sentence, rules = [], seg = segmentOf(s) || segmentOf(section);\n  // segment: omitted → sentence segment; null → explicitly unsegmented (a passed `undefined` would re-trigger the default)\n  const add = (field, value, confidence = \"stated\", segment = seg) =>\n    rules.push(segment ? { field, value, confidence, segment } : { field, value, confidence });\n\n  const credit = s.match(/(?:cibil|credit score)[^.]*?\\b([3-9]\\d\\d)\\b/i);\n  if (credit) add(\"credit_min\", num(credit[1]), SOFT.test(s) ? \"inferred\" : \"stated\", null);\n\n  const maturity = s.match(/(?:age at (?:the time of )?(?:loan )?maturity|(?:age )?at the end of (?:the )?(?:loan )?tenure)[^.]*?(\\d{2})/i);\n  if (maturity) add(\"max_age_at_maturity\", num(maturity[1]));\n\n  const perSeg = [...s.matchAll(/(\\d{2})\\s*years?\\s*for\\s*(salaried|self[- ]employed)/gi)];\n  for (const m of perSeg) add(\"age_min\", num(m[1]), \"stated\", /self/i.test(m[2]) ? \"self_employed\" : \"salaried\");\n  if (!perSeg.length) {\n    const range = s.match(/\\b(\\d{2})\\s*(?:years?)?\\s*(?:to|-|–|and)\\s*(?:the maximum age of\\s*)?(\\d{2})\\s*years/i);\n    if (range && /\\bage|aged|years old/i.test(s) && !maturity) { add(\"age_min\", num(range[1])); add(\"age_max\", num(range[2])); }\n    else {\n      const min = s.match(/minimum age[^.]*?(\\d{2})|age[^.]*?minimum[^.]*?(\\d{2})|age (?:should be|of)\\s*(\\d{2})/i);\n      if (min) add(\"age_min\", num(min[1] || min[2] || min[3]));\n      const max = !maturity && s.match(/maximum age[^.]*?(\\d{2})/i);\n      if (max) add(\"age_max\", num(max[1]));\n    }\n  }\n\n  const amounts = [...s.matchAll(/(?:income|salary)[^.₹]*?(?:₹|rs\\.?|inr)\\s?([\\d,]{4,})(?:[^.₹]*?(?:to|up to|-)\\s*(?:₹|rs\\.?|inr)\\s?([\\d,]{4,}))?/gi)];\n  if (amounts.length) {\n    const values = amounts.flatMap((m) => [m[1], m[2]].filter(Boolean).map(num));\n    add(\"income_min\", Math.max(...values), values.length > 1 ? \"inferred\" : \"stated\");\n  }\n\n  if (EXCLUDES_SE.test(s)) add(\"exclude_employment\", \"self_employed\", \"stated\", null);\n  else if (ALLOWS_SE.test(s)) add(\"allow_employment\", [\"salaried\", \"self_employed\"], \"stated\", null);\n  else if (SALARIED_EMPLOYER.test(s) && /employ/i.test(s)) add(\"allow_employment\", [\"salaried\"], \"stated\", null);\n\n  const notes = UNKNOWN_DATA.test(s) ? [s] : [];\n  const category = rules.length ? \"hard_rule\" : notes.length ? \"needs_unknown_data\" : null;\n  return category && { category, rules, notes, quote: s, section, classified_by: \"regex\" };\n}\n\nconst isCandidate = (text) => SIGNAL.test(text) && text.length <= 400 && !text.trim().endsWith(\"?\");\n\n\n// Classified sentences → product variants (one per employment segment) + conflicts for escalation.\nconst NOISE = /\\b(tips?|boost|improve|increase|insurance|floater|child|calculator|blog|for instance|for example|let['’]s say|suppose|you can get|loans? (?:of|up to) ₹|loan amount)\\b/i;\nconst SANITY = { credit_min: [300, 900], income_min: [1000, 10000000], age_min: [18, 80], age_max: [18, 80], max_age_at_maturity: [18, 80] };\nconst MIN_FIELDS = new Set([\"credit_min\", \"income_min\", \"age_min\"]);\nconst inRange = (field, v) => Number.isFinite(v) && v >= SANITY[field][0] && v <= SANITY[field][1];\n\nfunction vote(rules, field) {\n  const stated = rules.filter((r) => r.confidence === \"stated\"), pool = stated.length ? stated : rules;\n  const counts = new Map();\n  for (const r of pool) counts.set(r.value, (counts.get(r.value) || 0) + 1);\n  const top = Math.max(...counts.values());\n  const tied = [...counts].filter(([, n]) => n === top).map(([v]) => v);\n  return { value: MIN_FIELDS.has(field) ? Math.max(...tied) : Math.min(...tied),\n           confidence: stated.length ? \"stated\" : \"inferred\", quotes: [...new Set(pool.map((r) => r.quote))] };\n}\n\nfunction compileProduct(classified) {\n  const kept = classified.filter((c) => c && !NOISE.test(c.quote));\n  const rules = kept.filter((c) => c.category === \"hard_rule\")\n    .flatMap((c) => c.rules.map((r) => ({ ...r, quote: c.quote })))\n    .filter((r) => !(r.field in SANITY) || inRange(r.field, r.value));\n  const notes = [...new Set(kept.flatMap((c) => c.notes))];\n  const excluded = new Set(rules.filter((r) => r.field === \"exclude_employment\").map((r) => r.value));\n  const allowed = new Set(rules.filter((r) => r.field === \"allow_employment\").flatMap((r) => r.value));\n  const employmentStated = allowed.size > 0 || excluded.size > 0;\n  if (allowed.size === 0) allowed.add(\"salaried\");               // bank personal-loan norm when the page is silent\n  for (const e of excluded) allowed.delete(e);\n\n  const variants = [], conflicts = [];\n  for (const segment of [...allowed].sort()) {\n    const fields = {};\n    for (const field of Object.keys(SANITY)) {\n      const own = rules.filter((r) => r.field === field && r.segment === segment);\n      const global = rules.filter((r) => r.field === field && !r.segment);\n      const pick = own.length ? own : global;\n      if (!pick.length) continue;\n      fields[field] = vote(pick, field);\n      const stated = pick.filter((r) => r.confidence === \"stated\");\n      if (new Set(stated.map((r) => r.value)).size > 1) {\n        conflicts.push({ segment, field, candidates: stated.map((r) => ({ value: r.value, quote: r.quote })) });\n      }\n    }\n    const inferred = !employmentStated || Object.values(fields).some((f) => f.confidence === \"inferred\");\n    variants.push({ segment, product_name: \"Personal Loan\", fields,\n                    employment_confidence: employmentStated ? \"stated\" : \"inferred\",\n                    criteria_confidence: inferred ? \"inferred\" : \"stated\", notes });\n  }\n  return { variants, conflicts };\n}\n\n\n// Embedding rung of the ladder: leftover sentences regex could not classify → note vs noise.\nconst EMBED_MODEL = \"models/gemini-embedding-2\";\nconst PROTOTYPES = {\n  needs_unknown_data: [\n    \"Applicants must have at least two years of work experience\",\n    \"Self-employed applicants need two years of income tax returns\",\n    \"The business should have been operational for at least three years\",\n    \"You must have been with your current employer for at least six months\",\n    \"Your existing EMIs and financial obligations affect eligibility\",\n    \"Applicants must be graduates or hold a diploma\",\n    \"You should have lived at your current residence for at least one year\",\n    \"A co-applicant may be required for higher loan amounts\",\n  ],\n  noise: [\n    \"Apply online in minutes and get instant approval\",\n    \"Get the best personal loan offers with attractive interest rates\",\n    \"Use our EMI calculator to plan your repayments\",\n    \"Download the app to track your loan application\",\n    \"Personal loans can be used for travel, weddings or medical emergencies\",\n    \"Contact customer care for any queries\",\n  ],\n};\nconst ORDER = [...PROTOTYPES.needs_unknown_data.map(() => \"needs_unknown_data\"), ...PROTOTYPES.noise.map(() => \"noise\")];\n\nfunction cosine(a, b) {\n  let dot = 0, na = 0, nb = 0;\n  for (let i = 0; i < a.length; i++) { dot += a[i] * b[i]; na += a[i] * a[i]; nb += b[i] * b[i]; }\n  return na && nb ? dot / Math.sqrt(na * nb) : 0;\n}\n\nconst buildEmbedRequest = (sentences) => ({\n  requests: [...PROTOTYPES.needs_unknown_data, ...PROTOTYPES.noise, ...sentences]\n    .map((text) => ({ model: EMBED_MODEL, content: { parts: [{ text }] } })),\n});\n\nfunction classifyByMeaning(sentences, embedResponse, { minScore = 0.55, minMargin = 0.03 } = {}) {\n  const vecs = embedResponse.embeddings.map((e) => e.values);\n  const protos = vecs.slice(0, ORDER.length), mine = vecs.slice(ORDER.length);\n  return sentences.map((text, i) => {\n    const best = {};\n    protos.forEach((p, j) => { const s = cosine(mine[i], p); best[ORDER[j]] = Math.max(best[ORDER[j]] ?? -1, s); });\n    const unknown = best.needs_unknown_data, noise = best.noise;\n    const category = unknown >= minScore && unknown - noise >= minMargin ? \"needs_unknown_data\" : \"noise\";\n    return { text, category, score: Number(Math.max(unknown, noise).toFixed(3)), classified_by: \"embedding\" };\n  });\n}\n\nfunction dedupeNotes(notes, vectors, threshold = 0.92) {\n  const keep = [];\n  notes.forEach((n, i) => { if (!keep.some((k) => cosine(vectors[k], vectors[i]) >= threshold)) keep.push(i); });\n  return keep.map((i) => notes[i]);\n}\n\n\n// LLM rung of the ladder: resolve conflicting extracted values, then verify the answer against the page.\n\nconst GEMINI_MODELS = { primary: \"gemini-3.5-flash\", fallback: \"gemini-3.5-flash-lite\" };\nconst norm = (s) => String(s).toLowerCase().replace(/[’‘]/g, \"'\").replace(/[–—]/g, \"-\").replace(/\\s+/g, \" \").trim();\n\nfunction buildResolveRequest(lender, conflicts, pageText) {\n  const prompt = [\n    `You are checking personal-loan eligibility criteria published by ${lender}.`,\n    \"For each conflict below, choose the ONE candidate value that applies to the given applicant segment.\",\n    \"Use only the page excerpt. Copy the exact supporting sentence from the excerpt into `quote`.\",\n    \"If the excerpt does not decide it, omit that conflict.\",\n    \"\",\n    \"CONFLICTS:\", JSON.stringify(conflicts),\n    \"\",\n    \"PAGE EXCERPT:\", pageText.slice(0, 12000),\n  ].join(\"\\n\");\n  return {\n    contents: [{ role: \"user\", parts: [{ text: prompt }] }],\n    generationConfig: {\n      temperature: 0,\n      responseMimeType: \"application/json\",\n      responseSchema: {\n        type: \"OBJECT\",\n        properties: { resolutions: { type: \"ARRAY\", items: { type: \"OBJECT\", required: [\"segment\", \"field\", \"value\", \"quote\"],\n          properties: { segment: { type: \"STRING\" }, field: { type: \"STRING\" }, value: { type: \"NUMBER\" }, quote: { type: \"STRING\" } } } } },\n        required: [\"resolutions\"],\n      },\n    },\n  };\n}\n\nfunction parseResolutions(response) {\n  try {\n    const text = response?.candidates?.[0]?.content?.parts?.map((p) => p.text || \"\").join(\"\") || \"\";\n    return JSON.parse(text).resolutions || [];\n  } catch { return []; }\n}\n\nfunction applyResolution(compiled, conflicts, response, pageText) {\n  const page = norm(pageText);\n  const variants = structuredClone(compiled.variants);\n  const rejected = [];\n  let accepted = 0;\n  for (const r of parseResolutions(response)) {\n    const conflict = conflicts.find((c) => c.segment === r.segment && c.field === r.field);\n    const variant = variants.find((v) => v.segment === r.segment);\n    let reason = null;\n    if (!conflict || !variant) reason = \"unknown conflict\";\n    else if (!page.includes(norm(r.quote))) reason = \"quote not found on page\";\n    else if (!(r.field in SANITY) || r.value < SANITY[r.field][0] || r.value > SANITY[r.field][1]) reason = \"value out of range\";\n    else if (!conflict.candidates.some((c) => c.value === r.value)) reason = \"value not among candidates\";\n    if (reason) { rejected.push({ segment: r.segment, field: r.field, reason }); continue; }\n    variant.fields[r.field] = { value: r.value, confidence: \"stated\", quotes: [r.quote], resolved_by: \"llm\" };\n    accepted += 1;\n  }\n  return { variants, accepted, rejected };\n}\n\n\n// Code-node entry points. Each takes and returns plain JSON so n8n wiring stays trivial.\n\n\n\n\n\n\n\nconst record = (source, response, outcome, hash = null, stats = {}) => ({\n  source_id: source.source_id, http_status: response ? Number(response.statusCode) : null, outcome,\n  etag: response?.headers?.etag ?? null, last_modified: response?.headers?.[\"last-modified\"] ?? null,\n  content_hash: hash, stats,\n});\n\nfunction checkRobots(source, robotsText) {\n  const allowed = isAllowed(robotsText, source.url);\n  return allowed ? { ...source, allowed } : { ...source, allowed, record: record(source, null, \"robots_disallowed\") };\n}\n\nfunction analysePage(source, response) {\n  const r = readResponse(source, response);\n  if (r.action === \"moved\") return { source, action: \"moved\", move: { source_id: source.source_id, url: r.location },\n                                     fetch: record(source, response, \"moved\") };\n  if (r.action !== \"ok\") return { source, action: \"record_only\",\n                                  fetch: record(source, response, r.action === \"not_modified\" ? \"not_modified\" : \"error\") };\n\n  const html = String(response.body || \"\");\n  const blocks = sectionedBlocks(html);\n  const hash = contentHash(blocks.map((b) => b.text));\n  if (hash === source.content_hash) return { source, action: \"record_only\", fetch: record(source, response, \"unchanged\", hash) };\n\n  if (source.kind !== \"lender_eligibility\") {\n    const tbls = tables(html);\n    const rows = source.kind === \"aggregator_rates\"\n      ? tbls.map(parseRateTable).find((rws) => rws.length) || []\n      : [parseKeyValueRates(tbls.flat()) || parseRateProse(blocks.map((b) => b.text))].filter(Boolean);\n    const outcome = rows.length ? \"parsed\" : \"error\";\n    return { source, action: rows.length ? \"save_rates\" : \"record_only\", rates: { source_id: source.source_id, rows },\n             fetch: record(source, response, outcome, hash, { rate_rows: rows.length }) };\n  }\n\n  const candidates = blocks.filter((b) => isCandidate(b.text));\n  const classified = candidates.map((b) => classify(b.text, b.section));\n  const unclassified = candidates.filter((_, i) => !classified[i]).map((b) => b.text);\n  const { variants, conflicts } = compileProduct(classified);\n  return {\n    source, action: \"eligibility\",\n    analysis: { compiled: { variants }, conflicts, classified: classified.filter(Boolean), unclassified,\n                pageText: blocks.map((b) => `${b.section} ${b.text}`).join(\"\\n\") },\n    fetch: record(source, response, \"parsed\", hash, { blocks: blocks.length, candidates: candidates.length,\n                                                       regex: classified.filter(Boolean).length,\n                                                       unclassified: unclassified.length, conflicts: conflicts.length }),\n  };\n}\n\nconst needsEmbeddings = (a) => a.analysis.unclassified.length > 0;\nconst embedRequest = (a) => buildEmbedRequest(a.analysis.unclassified);\n\nfunction attachMeaning(a, embedResponse) {\n  const meaning = classifyByMeaning(a.analysis.unclassified, embedResponse);\n  const offset = embedResponse.embeddings.length - a.analysis.unclassified.length;\n  const vectors = embedResponse.embeddings.slice(offset).map((e) => e.values);\n  const newNotes = meaning.filter((m) => m.category === \"needs_unknown_data\").map((m) => m.text);\n  const noteVectors = newNotes.map((t) => vectors[a.analysis.unclassified.indexOf(t)]);\n  const deduped = dedupeNotes(newNotes, noteVectors);\n  const variants = a.analysis.compiled.variants.map((v) => ({ ...v, notes: [...new Set([...v.notes, ...deduped])] }));\n  return { ...a, analysis: { ...a.analysis, compiled: { variants }, meaning } };\n}\n\nconst needsGemini = (a) => a.analysis.conflicts.length > 0;\nconst geminiRequest = (a, lenderName) => buildResolveRequest(lenderName, a.analysis.conflicts, a.analysis.pageText);\n\nfunction finalizeProducts(a, geminiResponse) {\n  const resolved = geminiResponse && needsGemini(a)\n    ? applyResolution(a.analysis.compiled, a.analysis.conflicts, geminiResponse, a.analysis.pageText)\n    : { variants: a.analysis.compiled.variants, accepted: 0, rejected: [] };\n  const criteria = [\n    ...a.analysis.classified.map((c) => ({ text: c.quote, section: c.section || \"\", category: c.category,\n                                          classified_by: \"regex\", rules: c.rules })),\n    ...(a.analysis.meaning || []).map((m) => ({ text: m.text, section: \"\", category: m.category,\n                                               classified_by: \"embedding\", rules: [] })),\n  ];\n  return {\n    save: { source_id: a.source.source_id, url: a.source.url, variants: resolved.variants, criteria },\n    stats: { ...a.fetch.stats, llm_accepted: resolved.accepted, llm_rejected: resolved.rejected.length },\n  };\n}\n\n\n// ---- node body ----\nreturn { json: analysePage($('Each source').item.json, $json) };"
+      }
+    },
+    {
+      "id": "route",
+      "name": "Route",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        2860,
+        0
+      ],
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "moved",
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "moved",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "moved"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "record_only",
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "record_only",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "record_only"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "save_rates",
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "save_rates",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "save_rates"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "eligibility",
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "eligibility",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "eligibility"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "move-source",
+      "name": "Move source",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        3120,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT move_source($1::jsonb)",
+        "options": {
+          "queryReplacement": "={{ JSON.stringify($('Analyse page').item.json.move) }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "",
+          "name": "RDS loans"
+        }
+      }
+    },
+    {
+      "id": "save-rates",
+      "name": "Save rates",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        3380,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT upsert_lender_rates($1::jsonb)",
+        "options": {
+          "queryReplacement": "={{ JSON.stringify($('Analyse page').item.json.rates) }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "",
+          "name": "RDS loans"
+        }
+      }
+    },
+    {
+      "id": "needs-embeddings-",
+      "name": "Needs embeddings?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3640,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.analysis.unclassified.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "embed-leftovers",
+      "name": "Embed leftovers",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3900,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-2:batchEmbedContents",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.embed_request) }}",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "",
+          "name": "Gemini API key"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "id": "prepare-embeddings",
+      "name": "Prepare embeddings",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4160,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Readable text from raw HTML without a DOM: n8n Code nodes have no HTML parser available.\nconst ENTITIES = { amp: \"&\", lt: \"<\", gt: \">\", quot: '\"', apos: \"'\", nbsp: \" \", rsquo: \"’\", lsquo: \"‘\",\n  rdquo: \"”\", ldquo: \"“\", ndash: \"–\", mdash: \"—\", hellip: \"…\", rupee: \"₹\" };\nconst DROP = /<(script|style|noscript|svg|nav|header|footer)\\b[\\s\\S]*?<\\/\\1\\s*>/gi;\nconst BLOCK = /<(p|li|td|th|h[1-4])\\b[^>]*>([\\s\\S]*?)<\\/\\1\\s*>/gi;\n\nfunction decodeEntities(s) {\n  return s.replace(/&(#x[0-9a-f]+|#\\d+|[a-z]+);/gi, (m, e) => {\n    if (e[0] === \"#\") {\n      const n = e[1].toLowerCase() === \"x\" ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);\n      return Number.isFinite(n) ? String.fromCodePoint(n) : m;\n    }\n    return ENTITIES[e.toLowerCase()] ?? m;\n  });\n}\n\nconst squash = (s) => s.replace(/\\s+/g, \" \").trim();\nconst textOf = (fragment) => squash(decodeEntities(fragment.replace(/<[^>]+>/g, \" \")));\n\n// Blocks of >= minWords words with their nearest preceding h1-h4 heading as `section`.\nfunction sectionedBlocks(html, minWords = 3) {\n  const body = html.replace(DROP, \" \");\n  const out = [], seen = new Set();\n  let section = \"\";\n  for (const m of body.matchAll(BLOCK)) {\n    const text = textOf(m[2]);\n    if (/^h[1-4]$/i.test(m[1])) section = text;\n    if (text.split(\" \").length >= minWords && !seen.has(text)) { seen.add(text); out.push({ text, section }); }\n  }\n  return out;\n}\n\nconst textBlocks = (html, minWords = 3) => sectionedBlocks(html, minWords).map((b) => b.text);\n\nfunction tables(html) {\n  const body = html.replace(DROP, \" \");\n  return [...body.matchAll(/<table\\b[\\s\\S]*?<\\/table\\s*>/gi)].map((t) =>\n    [...t[0].matchAll(/<tr\\b[\\s\\S]*?<\\/tr\\s*>/gi)]\n      .map((tr) => [...tr[0].matchAll(/<t[hd]\\b[^>]*>([\\s\\S]*?)<\\/t[hd]\\s*>/gi)].map((c) => textOf(c[1])))\n      .filter((row) => row.length));\n}\n\n\n// Polite fetching: robots.txt evaluation, content hashing, and response → action mapping.\nconst crypto = require(\"crypto\");\n\nconst USER_AGENT = \"ClickPeLoanEngineBot/1.0 (+https://github.com/SaiSakthidar/loan-eligibility-engine)\";\n\nfunction robotsGroups(txt) {\n  const groups = [];\n  let current = null, lastWasAgent = false;\n  for (const raw of String(txt || \"\").split(/\\r?\\n/)) {\n    const line = raw.replace(/#.*/, \"\").trim();\n    const m = line.match(/^([a-z-]+)\\s*:\\s*(.*)$/i);\n    if (!m) continue;\n    const key = m[1].toLowerCase(), value = m[2].trim();\n    if (key === \"user-agent\") {\n      if (!lastWasAgent) { current = { agents: [], rules: [] }; groups.push(current); }\n      current.agents.push(value.toLowerCase());\n      lastWasAgent = true;\n    } else {\n      lastWasAgent = false;\n      if (current && (key === \"allow\" || key === \"disallow\")) current.rules.push({ allow: key === \"allow\", path: value });\n    }\n  }\n  return groups;\n}\n\nfunction patternToRegex(path) {\n  const escaped = path.replace(/[.+?^${}()|[\\]\\\\]/g, \"\\\\$&\").replace(/\\*/g, \".*\");\n  return new RegExp(\"^\" + (escaped.endsWith(\"\\\\$\") ? escaped.slice(0, -2) + \"$\" : escaped));\n}\n\nfunction isAllowed(robotsTxt, url, agent = USER_AGENT) {\n  const groups = robotsGroups(robotsTxt);\n  const token = agent.split(\"/\")[0].toLowerCase();\n  const group = groups.find((g) => g.agents.some((a) => a !== \"*\" && token.startsWith(a)))\n             || groups.find((g) => g.agents.includes(\"*\"));\n  if (!group) return true;\n  const u = new URL(url), target = u.pathname + u.search;\n  let best = null;\n  for (const r of group.rules) {\n    if (r.path === \"\") continue;                       // \"Disallow:\" with no path allows everything\n    if (patternToRegex(r.path).test(target) && (!best || r.path.length > best.path.length\n        || (r.path.length === best.path.length && r.allow))) best = r;\n  }\n  return best ? best.allow : true;\n}\n\nconst contentHash = (blocks) => crypto.createHash(\"sha256\").update(blocks.join(\"\\n\")).digest(\"hex\");\n\nfunction readResponse(source, response) {\n  const status = Number(response.statusCode);\n  const headers = Object.fromEntries(Object.entries(response.headers || {}).map(([k, v]) => [k.toLowerCase(), v]));\n  if (status === 304) return { action: \"not_modified\" };\n  if (status >= 300 && status < 400 && headers.location) {\n    return { action: \"moved\", location: new URL(headers.location, source.url).toString() };\n  }\n  return status >= 200 && status < 300 ? { action: \"ok\" } : { action: \"error\" };\n}\n\n\n// Interest-rate and processing-fee phrases → numbers (aggregator tables and lender pages).\nconst RATE_RANGE = [5, 45];\nconst pctValues = (t) => [...t.matchAll(/(\\d{1,2}(?:\\.\\d{1,2})?)\\s*%/g)].map((m) => Number(m[1]));\nconst firstSentenceWithPct = (t) => (t.split(/(?<=\\.)\\s+/).find((s) => /\\d\\s*%/.test(s)) || t).trim();\n\nfunction parseRate(text) {\n  const t = text.replace(/\\*/g, \"\");\n  const pcts = pctValues(t).filter((v) => v >= RATE_RANGE[0] && v <= RATE_RANGE[1]);\n  if (!pcts.length) return null;\n  const rangeLike = /\\bto\\b|-|–/.test(t) && pcts.length >= 2;\n  const fixed = t.match(/fixed[^%]*?(\\d{1,2}(?:\\.\\d{1,2})?)\\s*%/i);\n  if (fixed && !rangeLike) return { rate_min: Number(fixed[1]), rate_max: null };   // personal loans are fixed-rate\n  return { rate_min: Math.min(...pcts), rate_max: rangeLike ? Math.max(...pcts) : null };\n}\n\nfunction parseFee(text) {\n  const t = text.replace(/\\*/g, \"\");\n  const gst = /\\+\\s*gst|plus (?:applicable )?(?:gst|taxes)/i.test(t);\n  if (/\\bnil\\b|zero processing/i.test(t)) return { fee_pct: 0, fee_flat: null, fee_plus_gst: false };\n  const pcts = pctValues(t).filter((v) => v <= 10);\n  if (pcts.length) return { fee_pct: Math.max(...pcts), fee_flat: null, fee_plus_gst: gst };   // conservative: worst case\n  const flat = t.match(/(?:rs\\.?|₹|inr)\\s?([\\d,]{3,})/i);\n  return flat ? { fee_pct: null, fee_flat: Number(flat[1].replace(/,/g, \"\")), fee_plus_gst: gst } : null;\n}\n\nfunction parseRateTable(rows) {\n  const header = (rows[0] || []).map((c) => c.toLowerCase());\n  const iLender = header.findIndex((c) => /bank|lender|name/.test(c));\n  const iRate = header.findIndex((c) => /interest|rate/.test(c));\n  const iFee = header.findIndex((c) => /processing|fee/.test(c));\n  if (iLender < 0 || iRate < 0) return [];\n  return rows.slice(1).map((r) => {\n    const rate = parseRate(r[iRate] || \"\");\n    if (!rate) return null;\n    const fee = iFee >= 0 ? parseFee(r[iFee] || \"\") : null;\n    return { lender: r[iLender], ...rate, ...(fee || { fee_pct: null, fee_flat: null, fee_plus_gst: false }),\n             quote: r.join(\" | \") };\n  }).filter(Boolean);\n}\n\nfunction parseKeyValueRates(rows) {\n  let rate = null, fee = null, quotes = [];\n  for (const [key, value] of rows.filter((r) => r.length >= 2)) {\n    if (!rate && /interest rate/i.test(key)) { rate = parseRate(value); if (rate) quotes.push(`${key} ${value}`); }\n    if (!fee && /processing/i.test(key)) { fee = parseFee(value); if (fee) quotes.push(`${key} ${value}`); }\n  }\n  return rate ? { ...rate, ...(fee || { fee_pct: null, fee_flat: null, fee_plus_gst: false }), quote: quotes.join(\" | \") } : null;\n}\n\nconst EXAMPLE = /let['’]s say|for (?:instance|example)|suppose|calculate|total interest/i;\nfunction parseRateProse(blocks) {\n  for (const b of blocks) {\n    if (EXAMPLE.test(b) || !/interest rate/i.test(b)) continue;\n    const rate = parseRate(b);\n    if (rate) return { ...rate, quote: firstSentenceWithPct(b) };\n  }\n  return null;\n}\n\n\n// Regex-first classification of one eligibility sentence into typed rules.\nconst SOFT = /\\b(prefer(?:red)?|ideal(?:ly)?|favou?rable|generally|around|typically|recommended|good|higher chances|improves?)\\b/i;\nconst EXCLUDES_SE = /self[- ]employed[^.]*\\b(?:are not|is not|not eligible|ineligible|cannot)\\b|\\b(?:does not|do not|doesn't) offer[^.]*self[- ]employed/i;\nconst ALLOWS_SE = /self[- ]employed[^.]*\\b(?:are|is|may be|can be)\\s+(?:also\\s+)?eligible|salaried\\s*(?:or|and|\\/)\\s*self[- ]employed|self[- ]employed\\s*(?:or|and|\\/)\\s*salaried/i;\nconst SALARIED_EMPLOYER = /\\b(MNC|private limited|public limited|public sector|PSU|government)\\b/i;\nconst UNKNOWN_DATA = /work experience|years? (?:of )?(?:employment|in business)|employed for at least|business vintage|functioning business|\\bITR\\b|income tax return|current (?:job|employer|company)|residence stability|co-applicant|existing (?:obligations|EMIs?|debts?)|debt-to-income|FOIR/i;\nconst SIGNAL = /cibil|credit score|\\bage\\b|aged|years|income|salary|salaried|self[- ]employed|employ/i;\nconst num = (s) => Number(String(s).replace(/,/g, \"\"));\n\nfunction segmentOf(text) {\n  const se = /self[- ]employed/i.test(text), sal = /\\bsalaried\\b/i.test(text);\n  return se && !sal ? \"self_employed\" : sal && !se ? \"salaried\" : undefined;\n}\n\nfunction classify(sentence, section = \"\") {\n  const s = sentence, rules = [], seg = segmentOf(s) || segmentOf(section);\n  // segment: omitted → sentence segment; null → explicitly unsegmented (a passed `undefined` would re-trigger the default)\n  const add = (field, value, confidence = \"stated\", segment = seg) =>\n    rules.push(segment ? { field, value, confidence, segment } : { field, value, confidence });\n\n  const credit = s.match(/(?:cibil|credit score)[^.]*?\\b([3-9]\\d\\d)\\b/i);\n  if (credit) add(\"credit_min\", num(credit[1]), SOFT.test(s) ? \"inferred\" : \"stated\", null);\n\n  const maturity = s.match(/(?:age at (?:the time of )?(?:loan )?maturity|(?:age )?at the end of (?:the )?(?:loan )?tenure)[^.]*?(\\d{2})/i);\n  if (maturity) add(\"max_age_at_maturity\", num(maturity[1]));\n\n  const perSeg = [...s.matchAll(/(\\d{2})\\s*years?\\s*for\\s*(salaried|self[- ]employed)/gi)];\n  for (const m of perSeg) add(\"age_min\", num(m[1]), \"stated\", /self/i.test(m[2]) ? \"self_employed\" : \"salaried\");\n  if (!perSeg.length) {\n    const range = s.match(/\\b(\\d{2})\\s*(?:years?)?\\s*(?:to|-|–|and)\\s*(?:the maximum age of\\s*)?(\\d{2})\\s*years/i);\n    if (range && /\\bage|aged|years old/i.test(s) && !maturity) { add(\"age_min\", num(range[1])); add(\"age_max\", num(range[2])); }\n    else {\n      const min = s.match(/minimum age[^.]*?(\\d{2})|age[^.]*?minimum[^.]*?(\\d{2})|age (?:should be|of)\\s*(\\d{2})/i);\n      if (min) add(\"age_min\", num(min[1] || min[2] || min[3]));\n      const max = !maturity && s.match(/maximum age[^.]*?(\\d{2})/i);\n      if (max) add(\"age_max\", num(max[1]));\n    }\n  }\n\n  const amounts = [...s.matchAll(/(?:income|salary)[^.₹]*?(?:₹|rs\\.?|inr)\\s?([\\d,]{4,})(?:[^.₹]*?(?:to|up to|-)\\s*(?:₹|rs\\.?|inr)\\s?([\\d,]{4,}))?/gi)];\n  if (amounts.length) {\n    const values = amounts.flatMap((m) => [m[1], m[2]].filter(Boolean).map(num));\n    add(\"income_min\", Math.max(...values), values.length > 1 ? \"inferred\" : \"stated\");\n  }\n\n  if (EXCLUDES_SE.test(s)) add(\"exclude_employment\", \"self_employed\", \"stated\", null);\n  else if (ALLOWS_SE.test(s)) add(\"allow_employment\", [\"salaried\", \"self_employed\"], \"stated\", null);\n  else if (SALARIED_EMPLOYER.test(s) && /employ/i.test(s)) add(\"allow_employment\", [\"salaried\"], \"stated\", null);\n\n  const notes = UNKNOWN_DATA.test(s) ? [s] : [];\n  const category = rules.length ? \"hard_rule\" : notes.length ? \"needs_unknown_data\" : null;\n  return category && { category, rules, notes, quote: s, section, classified_by: \"regex\" };\n}\n\nconst isCandidate = (text) => SIGNAL.test(text) && text.length <= 400 && !text.trim().endsWith(\"?\");\n\n\n// Classified sentences → product variants (one per employment segment) + conflicts for escalation.\nconst NOISE = /\\b(tips?|boost|improve|increase|insurance|floater|child|calculator|blog|for instance|for example|let['’]s say|suppose|you can get|loans? (?:of|up to) ₹|loan amount)\\b/i;\nconst SANITY = { credit_min: [300, 900], income_min: [1000, 10000000], age_min: [18, 80], age_max: [18, 80], max_age_at_maturity: [18, 80] };\nconst MIN_FIELDS = new Set([\"credit_min\", \"income_min\", \"age_min\"]);\nconst inRange = (field, v) => Number.isFinite(v) && v >= SANITY[field][0] && v <= SANITY[field][1];\n\nfunction vote(rules, field) {\n  const stated = rules.filter((r) => r.confidence === \"stated\"), pool = stated.length ? stated : rules;\n  const counts = new Map();\n  for (const r of pool) counts.set(r.value, (counts.get(r.value) || 0) + 1);\n  const top = Math.max(...counts.values());\n  const tied = [...counts].filter(([, n]) => n === top).map(([v]) => v);\n  return { value: MIN_FIELDS.has(field) ? Math.max(...tied) : Math.min(...tied),\n           confidence: stated.length ? \"stated\" : \"inferred\", quotes: [...new Set(pool.map((r) => r.quote))] };\n}\n\nfunction compileProduct(classified) {\n  const kept = classified.filter((c) => c && !NOISE.test(c.quote));\n  const rules = kept.filter((c) => c.category === \"hard_rule\")\n    .flatMap((c) => c.rules.map((r) => ({ ...r, quote: c.quote })))\n    .filter((r) => !(r.field in SANITY) || inRange(r.field, r.value));\n  const notes = [...new Set(kept.flatMap((c) => c.notes))];\n  const excluded = new Set(rules.filter((r) => r.field === \"exclude_employment\").map((r) => r.value));\n  const allowed = new Set(rules.filter((r) => r.field === \"allow_employment\").flatMap((r) => r.value));\n  const employmentStated = allowed.size > 0 || excluded.size > 0;\n  if (allowed.size === 0) allowed.add(\"salaried\");               // bank personal-loan norm when the page is silent\n  for (const e of excluded) allowed.delete(e);\n\n  const variants = [], conflicts = [];\n  for (const segment of [...allowed].sort()) {\n    const fields = {};\n    for (const field of Object.keys(SANITY)) {\n      const own = rules.filter((r) => r.field === field && r.segment === segment);\n      const global = rules.filter((r) => r.field === field && !r.segment);\n      const pick = own.length ? own : global;\n      if (!pick.length) continue;\n      fields[field] = vote(pick, field);\n      const stated = pick.filter((r) => r.confidence === \"stated\");\n      if (new Set(stated.map((r) => r.value)).size > 1) {\n        conflicts.push({ segment, field, candidates: stated.map((r) => ({ value: r.value, quote: r.quote })) });\n      }\n    }\n    const inferred = !employmentStated || Object.values(fields).some((f) => f.confidence === \"inferred\");\n    variants.push({ segment, product_name: \"Personal Loan\", fields,\n                    employment_confidence: employmentStated ? \"stated\" : \"inferred\",\n                    criteria_confidence: inferred ? \"inferred\" : \"stated\", notes });\n  }\n  return { variants, conflicts };\n}\n\n\n// Embedding rung of the ladder: leftover sentences regex could not classify → note vs noise.\nconst EMBED_MODEL = \"models/gemini-embedding-2\";\nconst PROTOTYPES = {\n  needs_unknown_data: [\n    \"Applicants must have at least two years of work experience\",\n    \"Self-employed applicants need two years of income tax returns\",\n    \"The business should have been operational for at least three years\",\n    \"You must have been with your current employer for at least six months\",\n    \"Your existing EMIs and financial obligations affect eligibility\",\n    \"Applicants must be graduates or hold a diploma\",\n    \"You should have lived at your current residence for at least one year\",\n    \"A co-applicant may be required for higher loan amounts\",\n  ],\n  noise: [\n    \"Apply online in minutes and get instant approval\",\n    \"Get the best personal loan offers with attractive interest rates\",\n    \"Use our EMI calculator to plan your repayments\",\n    \"Download the app to track your loan application\",\n    \"Personal loans can be used for travel, weddings or medical emergencies\",\n    \"Contact customer care for any queries\",\n  ],\n};\nconst ORDER = [...PROTOTYPES.needs_unknown_data.map(() => \"needs_unknown_data\"), ...PROTOTYPES.noise.map(() => \"noise\")];\n\nfunction cosine(a, b) {\n  let dot = 0, na = 0, nb = 0;\n  for (let i = 0; i < a.length; i++) { dot += a[i] * b[i]; na += a[i] * a[i]; nb += b[i] * b[i]; }\n  return na && nb ? dot / Math.sqrt(na * nb) : 0;\n}\n\nconst buildEmbedRequest = (sentences) => ({\n  requests: [...PROTOTYPES.needs_unknown_data, ...PROTOTYPES.noise, ...sentences]\n    .map((text) => ({ model: EMBED_MODEL, content: { parts: [{ text }] } })),\n});\n\nfunction classifyByMeaning(sentences, embedResponse, { minScore = 0.55, minMargin = 0.03 } = {}) {\n  const vecs = embedResponse.embeddings.map((e) => e.values);\n  const protos = vecs.slice(0, ORDER.length), mine = vecs.slice(ORDER.length);\n  return sentences.map((text, i) => {\n    const best = {};\n    protos.forEach((p, j) => { const s = cosine(mine[i], p); best[ORDER[j]] = Math.max(best[ORDER[j]] ?? -1, s); });\n    const unknown = best.needs_unknown_data, noise = best.noise;\n    const category = unknown >= minScore && unknown - noise >= minMargin ? \"needs_unknown_data\" : \"noise\";\n    return { text, category, score: Number(Math.max(unknown, noise).toFixed(3)), classified_by: \"embedding\" };\n  });\n}\n\nfunction dedupeNotes(notes, vectors, threshold = 0.92) {\n  const keep = [];\n  notes.forEach((n, i) => { if (!keep.some((k) => cosine(vectors[k], vectors[i]) >= threshold)) keep.push(i); });\n  return keep.map((i) => notes[i]);\n}\n\n\n// LLM rung of the ladder: resolve conflicting extracted values, then verify the answer against the page.\n\nconst GEMINI_MODELS = { primary: \"gemini-3.5-flash\", fallback: \"gemini-3.5-flash-lite\" };\nconst norm = (s) => String(s).toLowerCase().replace(/[’‘]/g, \"'\").replace(/[–—]/g, \"-\").replace(/\\s+/g, \" \").trim();\n\nfunction buildResolveRequest(lender, conflicts, pageText) {\n  const prompt = [\n    `You are checking personal-loan eligibility criteria published by ${lender}.`,\n    \"For each conflict below, choose the ONE candidate value that applies to the given applicant segment.\",\n    \"Use only the page excerpt. Copy the exact supporting sentence from the excerpt into `quote`.\",\n    \"If the excerpt does not decide it, omit that conflict.\",\n    \"\",\n    \"CONFLICTS:\", JSON.stringify(conflicts),\n    \"\",\n    \"PAGE EXCERPT:\", pageText.slice(0, 12000),\n  ].join(\"\\n\");\n  return {\n    contents: [{ role: \"user\", parts: [{ text: prompt }] }],\n    generationConfig: {\n      temperature: 0,\n      responseMimeType: \"application/json\",\n      responseSchema: {\n        type: \"OBJECT\",\n        properties: { resolutions: { type: \"ARRAY\", items: { type: \"OBJECT\", required: [\"segment\", \"field\", \"value\", \"quote\"],\n          properties: { segment: { type: \"STRING\" }, field: { type: \"STRING\" }, value: { type: \"NUMBER\" }, quote: { type: \"STRING\" } } } } },\n        required: [\"resolutions\"],\n      },\n    },\n  };\n}\n\nfunction parseResolutions(response) {\n  try {\n    const text = response?.candidates?.[0]?.content?.parts?.map((p) => p.text || \"\").join(\"\") || \"\";\n    return JSON.parse(text).resolutions || [];\n  } catch { return []; }\n}\n\nfunction applyResolution(compiled, conflicts, response, pageText) {\n  const page = norm(pageText);\n  const variants = structuredClone(compiled.variants);\n  const rejected = [];\n  let accepted = 0;\n  for (const r of parseResolutions(response)) {\n    const conflict = conflicts.find((c) => c.segment === r.segment && c.field === r.field);\n    const variant = variants.find((v) => v.segment === r.segment);\n    let reason = null;\n    if (!conflict || !variant) reason = \"unknown conflict\";\n    else if (!page.includes(norm(r.quote))) reason = \"quote not found on page\";\n    else if (!(r.field in SANITY) || r.value < SANITY[r.field][0] || r.value > SANITY[r.field][1]) reason = \"value out of range\";\n    else if (!conflict.candidates.some((c) => c.value === r.value)) reason = \"value not among candidates\";\n    if (reason) { rejected.push({ segment: r.segment, field: r.field, reason }); continue; }\n    variant.fields[r.field] = { value: r.value, confidence: \"stated\", quotes: [r.quote], resolved_by: \"llm\" };\n    accepted += 1;\n  }\n  return { variants, accepted, rejected };\n}\n\n\n// Code-node entry points. Each takes and returns plain JSON so n8n wiring stays trivial.\n\n\n\n\n\n\n\nconst record = (source, response, outcome, hash = null, stats = {}) => ({\n  source_id: source.source_id, http_status: response ? Number(response.statusCode) : null, outcome,\n  etag: response?.headers?.etag ?? null, last_modified: response?.headers?.[\"last-modified\"] ?? null,\n  content_hash: hash, stats,\n});\n\nfunction checkRobots(source, robotsText) {\n  const allowed = isAllowed(robotsText, source.url);\n  return allowed ? { ...source, allowed } : { ...source, allowed, record: record(source, null, \"robots_disallowed\") };\n}\n\nfunction analysePage(source, response) {\n  const r = readResponse(source, response);\n  if (r.action === \"moved\") return { source, action: \"moved\", move: { source_id: source.source_id, url: r.location },\n                                     fetch: record(source, response, \"moved\") };\n  if (r.action !== \"ok\") return { source, action: \"record_only\",\n                                  fetch: record(source, response, r.action === \"not_modified\" ? \"not_modified\" : \"error\") };\n\n  const html = String(response.body || \"\");\n  const blocks = sectionedBlocks(html);\n  const hash = contentHash(blocks.map((b) => b.text));\n  if (hash === source.content_hash) return { source, action: \"record_only\", fetch: record(source, response, \"unchanged\", hash) };\n\n  if (source.kind !== \"lender_eligibility\") {\n    const tbls = tables(html);\n    const rows = source.kind === \"aggregator_rates\"\n      ? tbls.map(parseRateTable).find((rws) => rws.length) || []\n      : [parseKeyValueRates(tbls.flat()) || parseRateProse(blocks.map((b) => b.text))].filter(Boolean);\n    const outcome = rows.length ? \"parsed\" : \"error\";\n    return { source, action: rows.length ? \"save_rates\" : \"record_only\", rates: { source_id: source.source_id, rows },\n             fetch: record(source, response, outcome, hash, { rate_rows: rows.length }) };\n  }\n\n  const candidates = blocks.filter((b) => isCandidate(b.text));\n  const classified = candidates.map((b) => classify(b.text, b.section));\n  const unclassified = candidates.filter((_, i) => !classified[i]).map((b) => b.text);\n  const { variants, conflicts } = compileProduct(classified);\n  return {\n    source, action: \"eligibility\",\n    analysis: { compiled: { variants }, conflicts, classified: classified.filter(Boolean), unclassified,\n                pageText: blocks.map((b) => `${b.section} ${b.text}`).join(\"\\n\") },\n    fetch: record(source, response, \"parsed\", hash, { blocks: blocks.length, candidates: candidates.length,\n                                                       regex: classified.filter(Boolean).length,\n                                                       unclassified: unclassified.length, conflicts: conflicts.length }),\n  };\n}\n\nconst needsEmbeddings = (a) => a.analysis.unclassified.length > 0;\nconst embedRequest = (a) => buildEmbedRequest(a.analysis.unclassified);\n\nfunction attachMeaning(a, embedResponse) {\n  const meaning = classifyByMeaning(a.analysis.unclassified, embedResponse);\n  const offset = embedResponse.embeddings.length - a.analysis.unclassified.length;\n  const vectors = embedResponse.embeddings.slice(offset).map((e) => e.values);\n  const newNotes = meaning.filter((m) => m.category === \"needs_unknown_data\").map((m) => m.text);\n  const noteVectors = newNotes.map((t) => vectors[a.analysis.unclassified.indexOf(t)]);\n  const deduped = dedupeNotes(newNotes, noteVectors);\n  const variants = a.analysis.compiled.variants.map((v) => ({ ...v, notes: [...new Set([...v.notes, ...deduped])] }));\n  return { ...a, analysis: { ...a.analysis, compiled: { variants }, meaning } };\n}\n\nconst needsGemini = (a) => a.analysis.conflicts.length > 0;\nconst geminiRequest = (a, lenderName) => buildResolveRequest(lenderName, a.analysis.conflicts, a.analysis.pageText);\n\nfunction finalizeProducts(a, geminiResponse) {\n  const resolved = geminiResponse && needsGemini(a)\n    ? applyResolution(a.analysis.compiled, a.analysis.conflicts, geminiResponse, a.analysis.pageText)\n    : { variants: a.analysis.compiled.variants, accepted: 0, rejected: [] };\n  const criteria = [\n    ...a.analysis.classified.map((c) => ({ text: c.quote, section: c.section || \"\", category: c.category,\n                                          classified_by: \"regex\", rules: c.rules })),\n    ...(a.analysis.meaning || []).map((m) => ({ text: m.text, section: \"\", category: m.category,\n                                               classified_by: \"embedding\", rules: [] })),\n  ];\n  return {\n    save: { source_id: a.source.source_id, url: a.source.url, variants: resolved.variants, criteria },\n    stats: { ...a.fetch.stats, llm_accepted: resolved.accepted, llm_rejected: resolved.rejected.length },\n  };\n}\n\n\n// ---- node body ----\nreturn { json: { ...$json, embed_request: embedRequest($json) } };"
+      }
+    },
+    {
+      "id": "classify-by-meaning",
+      "name": "Classify by meaning",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4420,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Readable text from raw HTML without a DOM: n8n Code nodes have no HTML parser available.\nconst ENTITIES = { amp: \"&\", lt: \"<\", gt: \">\", quot: '\"', apos: \"'\", nbsp: \" \", rsquo: \"’\", lsquo: \"‘\",\n  rdquo: \"”\", ldquo: \"“\", ndash: \"–\", mdash: \"—\", hellip: \"…\", rupee: \"₹\" };\nconst DROP = /<(script|style|noscript|svg|nav|header|footer)\\b[\\s\\S]*?<\\/\\1\\s*>/gi;\nconst BLOCK = /<(p|li|td|th|h[1-4])\\b[^>]*>([\\s\\S]*?)<\\/\\1\\s*>/gi;\n\nfunction decodeEntities(s) {\n  return s.replace(/&(#x[0-9a-f]+|#\\d+|[a-z]+);/gi, (m, e) => {\n    if (e[0] === \"#\") {\n      const n = e[1].toLowerCase() === \"x\" ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);\n      return Number.isFinite(n) ? String.fromCodePoint(n) : m;\n    }\n    return ENTITIES[e.toLowerCase()] ?? m;\n  });\n}\n\nconst squash = (s) => s.replace(/\\s+/g, \" \").trim();\nconst textOf = (fragment) => squash(decodeEntities(fragment.replace(/<[^>]+>/g, \" \")));\n\n// Blocks of >= minWords words with their nearest preceding h1-h4 heading as `section`.\nfunction sectionedBlocks(html, minWords = 3) {\n  const body = html.replace(DROP, \" \");\n  const out = [], seen = new Set();\n  let section = \"\";\n  for (const m of body.matchAll(BLOCK)) {\n    const text = textOf(m[2]);\n    if (/^h[1-4]$/i.test(m[1])) section = text;\n    if (text.split(\" \").length >= minWords && !seen.has(text)) { seen.add(text); out.push({ text, section }); }\n  }\n  return out;\n}\n\nconst textBlocks = (html, minWords = 3) => sectionedBlocks(html, minWords).map((b) => b.text);\n\nfunction tables(html) {\n  const body = html.replace(DROP, \" \");\n  return [...body.matchAll(/<table\\b[\\s\\S]*?<\\/table\\s*>/gi)].map((t) =>\n    [...t[0].matchAll(/<tr\\b[\\s\\S]*?<\\/tr\\s*>/gi)]\n      .map((tr) => [...tr[0].matchAll(/<t[hd]\\b[^>]*>([\\s\\S]*?)<\\/t[hd]\\s*>/gi)].map((c) => textOf(c[1])))\n      .filter((row) => row.length));\n}\n\n\n// Polite fetching: robots.txt evaluation, content hashing, and response → action mapping.\nconst crypto = require(\"crypto\");\n\nconst USER_AGENT = \"ClickPeLoanEngineBot/1.0 (+https://github.com/SaiSakthidar/loan-eligibility-engine)\";\n\nfunction robotsGroups(txt) {\n  const groups = [];\n  let current = null, lastWasAgent = false;\n  for (const raw of String(txt || \"\").split(/\\r?\\n/)) {\n    const line = raw.replace(/#.*/, \"\").trim();\n    const m = line.match(/^([a-z-]+)\\s*:\\s*(.*)$/i);\n    if (!m) continue;\n    const key = m[1].toLowerCase(), value = m[2].trim();\n    if (key === \"user-agent\") {\n      if (!lastWasAgent) { current = { agents: [], rules: [] }; groups.push(current); }\n      current.agents.push(value.toLowerCase());\n      lastWasAgent = true;\n    } else {\n      lastWasAgent = false;\n      if (current && (key === \"allow\" || key === \"disallow\")) current.rules.push({ allow: key === \"allow\", path: value });\n    }\n  }\n  return groups;\n}\n\nfunction patternToRegex(path) {\n  const escaped = path.replace(/[.+?^${}()|[\\]\\\\]/g, \"\\\\$&\").replace(/\\*/g, \".*\");\n  return new RegExp(\"^\" + (escaped.endsWith(\"\\\\$\") ? escaped.slice(0, -2) + \"$\" : escaped));\n}\n\nfunction isAllowed(robotsTxt, url, agent = USER_AGENT) {\n  const groups = robotsGroups(robotsTxt);\n  const token = agent.split(\"/\")[0].toLowerCase();\n  const group = groups.find((g) => g.agents.some((a) => a !== \"*\" && token.startsWith(a)))\n             || groups.find((g) => g.agents.includes(\"*\"));\n  if (!group) return true;\n  const u = new URL(url), target = u.pathname + u.search;\n  let best = null;\n  for (const r of group.rules) {\n    if (r.path === \"\") continue;                       // \"Disallow:\" with no path allows everything\n    if (patternToRegex(r.path).test(target) && (!best || r.path.length > best.path.length\n        || (r.path.length === best.path.length && r.allow))) best = r;\n  }\n  return best ? best.allow : true;\n}\n\nconst contentHash = (blocks) => crypto.createHash(\"sha256\").update(blocks.join(\"\\n\")).digest(\"hex\");\n\nfunction readResponse(source, response) {\n  const status = Number(response.statusCode);\n  const headers = Object.fromEntries(Object.entries(response.headers || {}).map(([k, v]) => [k.toLowerCase(), v]));\n  if (status === 304) return { action: \"not_modified\" };\n  if (status >= 300 && status < 400 && headers.location) {\n    return { action: \"moved\", location: new URL(headers.location, source.url).toString() };\n  }\n  return status >= 200 && status < 300 ? { action: \"ok\" } : { action: \"error\" };\n}\n\n\n// Interest-rate and processing-fee phrases → numbers (aggregator tables and lender pages).\nconst RATE_RANGE = [5, 45];\nconst pctValues = (t) => [...t.matchAll(/(\\d{1,2}(?:\\.\\d{1,2})?)\\s*%/g)].map((m) => Number(m[1]));\nconst firstSentenceWithPct = (t) => (t.split(/(?<=\\.)\\s+/).find((s) => /\\d\\s*%/.test(s)) || t).trim();\n\nfunction parseRate(text) {\n  const t = text.replace(/\\*/g, \"\");\n  const pcts = pctValues(t).filter((v) => v >= RATE_RANGE[0] && v <= RATE_RANGE[1]);\n  if (!pcts.length) return null;\n  const rangeLike = /\\bto\\b|-|–/.test(t) && pcts.length >= 2;\n  const fixed = t.match(/fixed[^%]*?(\\d{1,2}(?:\\.\\d{1,2})?)\\s*%/i);\n  if (fixed && !rangeLike) return { rate_min: Number(fixed[1]), rate_max: null };   // personal loans are fixed-rate\n  return { rate_min: Math.min(...pcts), rate_max: rangeLike ? Math.max(...pcts) : null };\n}\n\nfunction parseFee(text) {\n  const t = text.replace(/\\*/g, \"\");\n  const gst = /\\+\\s*gst|plus (?:applicable )?(?:gst|taxes)/i.test(t);\n  if (/\\bnil\\b|zero processing/i.test(t)) return { fee_pct: 0, fee_flat: null, fee_plus_gst: false };\n  const pcts = pctValues(t).filter((v) => v <= 10);\n  if (pcts.length) return { fee_pct: Math.max(...pcts), fee_flat: null, fee_plus_gst: gst };   // conservative: worst case\n  const flat = t.match(/(?:rs\\.?|₹|inr)\\s?([\\d,]{3,})/i);\n  return flat ? { fee_pct: null, fee_flat: Number(flat[1].replace(/,/g, \"\")), fee_plus_gst: gst } : null;\n}\n\nfunction parseRateTable(rows) {\n  const header = (rows[0] || []).map((c) => c.toLowerCase());\n  const iLender = header.findIndex((c) => /bank|lender|name/.test(c));\n  const iRate = header.findIndex((c) => /interest|rate/.test(c));\n  const iFee = header.findIndex((c) => /processing|fee/.test(c));\n  if (iLender < 0 || iRate < 0) return [];\n  return rows.slice(1).map((r) => {\n    const rate = parseRate(r[iRate] || \"\");\n    if (!rate) return null;\n    const fee = iFee >= 0 ? parseFee(r[iFee] || \"\") : null;\n    return { lender: r[iLender], ...rate, ...(fee || { fee_pct: null, fee_flat: null, fee_plus_gst: false }),\n             quote: r.join(\" | \") };\n  }).filter(Boolean);\n}\n\nfunction parseKeyValueRates(rows) {\n  let rate = null, fee = null, quotes = [];\n  for (const [key, value] of rows.filter((r) => r.length >= 2)) {\n    if (!rate && /interest rate/i.test(key)) { rate = parseRate(value); if (rate) quotes.push(`${key} ${value}`); }\n    if (!fee && /processing/i.test(key)) { fee = parseFee(value); if (fee) quotes.push(`${key} ${value}`); }\n  }\n  return rate ? { ...rate, ...(fee || { fee_pct: null, fee_flat: null, fee_plus_gst: false }), quote: quotes.join(\" | \") } : null;\n}\n\nconst EXAMPLE = /let['’]s say|for (?:instance|example)|suppose|calculate|total interest/i;\nfunction parseRateProse(blocks) {\n  for (const b of blocks) {\n    if (EXAMPLE.test(b) || !/interest rate/i.test(b)) continue;\n    const rate = parseRate(b);\n    if (rate) return { ...rate, quote: firstSentenceWithPct(b) };\n  }\n  return null;\n}\n\n\n// Regex-first classification of one eligibility sentence into typed rules.\nconst SOFT = /\\b(prefer(?:red)?|ideal(?:ly)?|favou?rable|generally|around|typically|recommended|good|higher chances|improves?)\\b/i;\nconst EXCLUDES_SE = /self[- ]employed[^.]*\\b(?:are not|is not|not eligible|ineligible|cannot)\\b|\\b(?:does not|do not|doesn't) offer[^.]*self[- ]employed/i;\nconst ALLOWS_SE = /self[- ]employed[^.]*\\b(?:are|is|may be|can be)\\s+(?:also\\s+)?eligible|salaried\\s*(?:or|and|\\/)\\s*self[- ]employed|self[- ]employed\\s*(?:or|and|\\/)\\s*salaried/i;\nconst SALARIED_EMPLOYER = /\\b(MNC|private limited|public limited|public sector|PSU|government)\\b/i;\nconst UNKNOWN_DATA = /work experience|years? (?:of )?(?:employment|in business)|employed for at least|business vintage|functioning business|\\bITR\\b|income tax return|current (?:job|employer|company)|residence stability|co-applicant|existing (?:obligations|EMIs?|debts?)|debt-to-income|FOIR/i;\nconst SIGNAL = /cibil|credit score|\\bage\\b|aged|years|income|salary|salaried|self[- ]employed|employ/i;\nconst num = (s) => Number(String(s).replace(/,/g, \"\"));\n\nfunction segmentOf(text) {\n  const se = /self[- ]employed/i.test(text), sal = /\\bsalaried\\b/i.test(text);\n  return se && !sal ? \"self_employed\" : sal && !se ? \"salaried\" : undefined;\n}\n\nfunction classify(sentence, section = \"\") {\n  const s = sentence, rules = [], seg = segmentOf(s) || segmentOf(section);\n  // segment: omitted → sentence segment; null → explicitly unsegmented (a passed `undefined` would re-trigger the default)\n  const add = (field, value, confidence = \"stated\", segment = seg) =>\n    rules.push(segment ? { field, value, confidence, segment } : { field, value, confidence });\n\n  const credit = s.match(/(?:cibil|credit score)[^.]*?\\b([3-9]\\d\\d)\\b/i);\n  if (credit) add(\"credit_min\", num(credit[1]), SOFT.test(s) ? \"inferred\" : \"stated\", null);\n\n  const maturity = s.match(/(?:age at (?:the time of )?(?:loan )?maturity|(?:age )?at the end of (?:the )?(?:loan )?tenure)[^.]*?(\\d{2})/i);\n  if (maturity) add(\"max_age_at_maturity\", num(maturity[1]));\n\n  const perSeg = [...s.matchAll(/(\\d{2})\\s*years?\\s*for\\s*(salaried|self[- ]employed)/gi)];\n  for (const m of perSeg) add(\"age_min\", num(m[1]), \"stated\", /self/i.test(m[2]) ? \"self_employed\" : \"salaried\");\n  if (!perSeg.length) {\n    const range = s.match(/\\b(\\d{2})\\s*(?:years?)?\\s*(?:to|-|–|and)\\s*(?:the maximum age of\\s*)?(\\d{2})\\s*years/i);\n    if (range && /\\bage|aged|years old/i.test(s) && !maturity) { add(\"age_min\", num(range[1])); add(\"age_max\", num(range[2])); }\n    else {\n      const min = s.match(/minimum age[^.]*?(\\d{2})|age[^.]*?minimum[^.]*?(\\d{2})|age (?:should be|of)\\s*(\\d{2})/i);\n      if (min) add(\"age_min\", num(min[1] || min[2] || min[3]));\n      const max = !maturity && s.match(/maximum age[^.]*?(\\d{2})/i);\n      if (max) add(\"age_max\", num(max[1]));\n    }\n  }\n\n  const amounts = [...s.matchAll(/(?:income|salary)[^.₹]*?(?:₹|rs\\.?|inr)\\s?([\\d,]{4,})(?:[^.₹]*?(?:to|up to|-)\\s*(?:₹|rs\\.?|inr)\\s?([\\d,]{4,}))?/gi)];\n  if (amounts.length) {\n    const values = amounts.flatMap((m) => [m[1], m[2]].filter(Boolean).map(num));\n    add(\"income_min\", Math.max(...values), values.length > 1 ? \"inferred\" : \"stated\");\n  }\n\n  if (EXCLUDES_SE.test(s)) add(\"exclude_employment\", \"self_employed\", \"stated\", null);\n  else if (ALLOWS_SE.test(s)) add(\"allow_employment\", [\"salaried\", \"self_employed\"], \"stated\", null);\n  else if (SALARIED_EMPLOYER.test(s) && /employ/i.test(s)) add(\"allow_employment\", [\"salaried\"], \"stated\", null);\n\n  const notes = UNKNOWN_DATA.test(s) ? [s] : [];\n  const category = rules.length ? \"hard_rule\" : notes.length ? \"needs_unknown_data\" : null;\n  return category && { category, rules, notes, quote: s, section, classified_by: \"regex\" };\n}\n\nconst isCandidate = (text) => SIGNAL.test(text) && text.length <= 400 && !text.trim().endsWith(\"?\");\n\n\n// Classified sentences → product variants (one per employment segment) + conflicts for escalation.\nconst NOISE = /\\b(tips?|boost|improve|increase|insurance|floater|child|calculator|blog|for instance|for example|let['’]s say|suppose|you can get|loans? (?:of|up to) ₹|loan amount)\\b/i;\nconst SANITY = { credit_min: [300, 900], income_min: [1000, 10000000], age_min: [18, 80], age_max: [18, 80], max_age_at_maturity: [18, 80] };\nconst MIN_FIELDS = new Set([\"credit_min\", \"income_min\", \"age_min\"]);\nconst inRange = (field, v) => Number.isFinite(v) && v >= SANITY[field][0] && v <= SANITY[field][1];\n\nfunction vote(rules, field) {\n  const stated = rules.filter((r) => r.confidence === \"stated\"), pool = stated.length ? stated : rules;\n  const counts = new Map();\n  for (const r of pool) counts.set(r.value, (counts.get(r.value) || 0) + 1);\n  const top = Math.max(...counts.values());\n  const tied = [...counts].filter(([, n]) => n === top).map(([v]) => v);\n  return { value: MIN_FIELDS.has(field) ? Math.max(...tied) : Math.min(...tied),\n           confidence: stated.length ? \"stated\" : \"inferred\", quotes: [...new Set(pool.map((r) => r.quote))] };\n}\n\nfunction compileProduct(classified) {\n  const kept = classified.filter((c) => c && !NOISE.test(c.quote));\n  const rules = kept.filter((c) => c.category === \"hard_rule\")\n    .flatMap((c) => c.rules.map((r) => ({ ...r, quote: c.quote })))\n    .filter((r) => !(r.field in SANITY) || inRange(r.field, r.value));\n  const notes = [...new Set(kept.flatMap((c) => c.notes))];\n  const excluded = new Set(rules.filter((r) => r.field === \"exclude_employment\").map((r) => r.value));\n  const allowed = new Set(rules.filter((r) => r.field === \"allow_employment\").flatMap((r) => r.value));\n  const employmentStated = allowed.size > 0 || excluded.size > 0;\n  if (allowed.size === 0) allowed.add(\"salaried\");               // bank personal-loan norm when the page is silent\n  for (const e of excluded) allowed.delete(e);\n\n  const variants = [], conflicts = [];\n  for (const segment of [...allowed].sort()) {\n    const fields = {};\n    for (const field of Object.keys(SANITY)) {\n      const own = rules.filter((r) => r.field === field && r.segment === segment);\n      const global = rules.filter((r) => r.field === field && !r.segment);\n      const pick = own.length ? own : global;\n      if (!pick.length) continue;\n      fields[field] = vote(pick, field);\n      const stated = pick.filter((r) => r.confidence === \"stated\");\n      if (new Set(stated.map((r) => r.value)).size > 1) {\n        conflicts.push({ segment, field, candidates: stated.map((r) => ({ value: r.value, quote: r.quote })) });\n      }\n    }\n    const inferred = !employmentStated || Object.values(fields).some((f) => f.confidence === \"inferred\");\n    variants.push({ segment, product_name: \"Personal Loan\", fields,\n                    employment_confidence: employmentStated ? \"stated\" : \"inferred\",\n                    criteria_confidence: inferred ? \"inferred\" : \"stated\", notes });\n  }\n  return { variants, conflicts };\n}\n\n\n// Embedding rung of the ladder: leftover sentences regex could not classify → note vs noise.\nconst EMBED_MODEL = \"models/gemini-embedding-2\";\nconst PROTOTYPES = {\n  needs_unknown_data: [\n    \"Applicants must have at least two years of work experience\",\n    \"Self-employed applicants need two years of income tax returns\",\n    \"The business should have been operational for at least three years\",\n    \"You must have been with your current employer for at least six months\",\n    \"Your existing EMIs and financial obligations affect eligibility\",\n    \"Applicants must be graduates or hold a diploma\",\n    \"You should have lived at your current residence for at least one year\",\n    \"A co-applicant may be required for higher loan amounts\",\n  ],\n  noise: [\n    \"Apply online in minutes and get instant approval\",\n    \"Get the best personal loan offers with attractive interest rates\",\n    \"Use our EMI calculator to plan your repayments\",\n    \"Download the app to track your loan application\",\n    \"Personal loans can be used for travel, weddings or medical emergencies\",\n    \"Contact customer care for any queries\",\n  ],\n};\nconst ORDER = [...PROTOTYPES.needs_unknown_data.map(() => \"needs_unknown_data\"), ...PROTOTYPES.noise.map(() => \"noise\")];\n\nfunction cosine(a, b) {\n  let dot = 0, na = 0, nb = 0;\n  for (let i = 0; i < a.length; i++) { dot += a[i] * b[i]; na += a[i] * a[i]; nb += b[i] * b[i]; }\n  return na && nb ? dot / Math.sqrt(na * nb) : 0;\n}\n\nconst buildEmbedRequest = (sentences) => ({\n  requests: [...PROTOTYPES.needs_unknown_data, ...PROTOTYPES.noise, ...sentences]\n    .map((text) => ({ model: EMBED_MODEL, content: { parts: [{ text }] } })),\n});\n\nfunction classifyByMeaning(sentences, embedResponse, { minScore = 0.55, minMargin = 0.03 } = {}) {\n  const vecs = embedResponse.embeddings.map((e) => e.values);\n  const protos = vecs.slice(0, ORDER.length), mine = vecs.slice(ORDER.length);\n  return sentences.map((text, i) => {\n    const best = {};\n    protos.forEach((p, j) => { const s = cosine(mine[i], p); best[ORDER[j]] = Math.max(best[ORDER[j]] ?? -1, s); });\n    const unknown = best.needs_unknown_data, noise = best.noise;\n    const category = unknown >= minScore && unknown - noise >= minMargin ? \"needs_unknown_data\" : \"noise\";\n    return { text, category, score: Number(Math.max(unknown, noise).toFixed(3)), classified_by: \"embedding\" };\n  });\n}\n\nfunction dedupeNotes(notes, vectors, threshold = 0.92) {\n  const keep = [];\n  notes.forEach((n, i) => { if (!keep.some((k) => cosine(vectors[k], vectors[i]) >= threshold)) keep.push(i); });\n  return keep.map((i) => notes[i]);\n}\n\n\n// LLM rung of the ladder: resolve conflicting extracted values, then verify the answer against the page.\n\nconst GEMINI_MODELS = { primary: \"gemini-3.5-flash\", fallback: \"gemini-3.5-flash-lite\" };\nconst norm = (s) => String(s).toLowerCase().replace(/[’‘]/g, \"'\").replace(/[–—]/g, \"-\").replace(/\\s+/g, \" \").trim();\n\nfunction buildResolveRequest(lender, conflicts, pageText) {\n  const prompt = [\n    `You are checking personal-loan eligibility criteria published by ${lender}.`,\n    \"For each conflict below, choose the ONE candidate value that applies to the given applicant segment.\",\n    \"Use only the page excerpt. Copy the exact supporting sentence from the excerpt into `quote`.\",\n    \"If the excerpt does not decide it, omit that conflict.\",\n    \"\",\n    \"CONFLICTS:\", JSON.stringify(conflicts),\n    \"\",\n    \"PAGE EXCERPT:\", pageText.slice(0, 12000),\n  ].join(\"\\n\");\n  return {\n    contents: [{ role: \"user\", parts: [{ text: prompt }] }],\n    generationConfig: {\n      temperature: 0,\n      responseMimeType: \"application/json\",\n      responseSchema: {\n        type: \"OBJECT\",\n        properties: { resolutions: { type: \"ARRAY\", items: { type: \"OBJECT\", required: [\"segment\", \"field\", \"value\", \"quote\"],\n          properties: { segment: { type: \"STRING\" }, field: { type: \"STRING\" }, value: { type: \"NUMBER\" }, quote: { type: \"STRING\" } } } } },\n        required: [\"resolutions\"],\n      },\n    },\n  };\n}\n\nfunction parseResolutions(response) {\n  try {\n    const text = response?.candidates?.[0]?.content?.parts?.map((p) => p.text || \"\").join(\"\") || \"\";\n    return JSON.parse(text).resolutions || [];\n  } catch { return []; }\n}\n\nfunction applyResolution(compiled, conflicts, response, pageText) {\n  const page = norm(pageText);\n  const variants = structuredClone(compiled.variants);\n  const rejected = [];\n  let accepted = 0;\n  for (const r of parseResolutions(response)) {\n    const conflict = conflicts.find((c) => c.segment === r.segment && c.field === r.field);\n    const variant = variants.find((v) => v.segment === r.segment);\n    let reason = null;\n    if (!conflict || !variant) reason = \"unknown conflict\";\n    else if (!page.includes(norm(r.quote))) reason = \"quote not found on page\";\n    else if (!(r.field in SANITY) || r.value < SANITY[r.field][0] || r.value > SANITY[r.field][1]) reason = \"value out of range\";\n    else if (!conflict.candidates.some((c) => c.value === r.value)) reason = \"value not among candidates\";\n    if (reason) { rejected.push({ segment: r.segment, field: r.field, reason }); continue; }\n    variant.fields[r.field] = { value: r.value, confidence: \"stated\", quotes: [r.quote], resolved_by: \"llm\" };\n    accepted += 1;\n  }\n  return { variants, accepted, rejected };\n}\n\n\n// Code-node entry points. Each takes and returns plain JSON so n8n wiring stays trivial.\n\n\n\n\n\n\n\nconst record = (source, response, outcome, hash = null, stats = {}) => ({\n  source_id: source.source_id, http_status: response ? Number(response.statusCode) : null, outcome,\n  etag: response?.headers?.etag ?? null, last_modified: response?.headers?.[\"last-modified\"] ?? null,\n  content_hash: hash, stats,\n});\n\nfunction checkRobots(source, robotsText) {\n  const allowed = isAllowed(robotsText, source.url);\n  return allowed ? { ...source, allowed } : { ...source, allowed, record: record(source, null, \"robots_disallowed\") };\n}\n\nfunction analysePage(source, response) {\n  const r = readResponse(source, response);\n  if (r.action === \"moved\") return { source, action: \"moved\", move: { source_id: source.source_id, url: r.location },\n                                     fetch: record(source, response, \"moved\") };\n  if (r.action !== \"ok\") return { source, action: \"record_only\",\n                                  fetch: record(source, response, r.action === \"not_modified\" ? \"not_modified\" : \"error\") };\n\n  const html = String(response.body || \"\");\n  const blocks = sectionedBlocks(html);\n  const hash = contentHash(blocks.map((b) => b.text));\n  if (hash === source.content_hash) return { source, action: \"record_only\", fetch: record(source, response, \"unchanged\", hash) };\n\n  if (source.kind !== \"lender_eligibility\") {\n    const tbls = tables(html);\n    const rows = source.kind === \"aggregator_rates\"\n      ? tbls.map(parseRateTable).find((rws) => rws.length) || []\n      : [parseKeyValueRates(tbls.flat()) || parseRateProse(blocks.map((b) => b.text))].filter(Boolean);\n    const outcome = rows.length ? \"parsed\" : \"error\";\n    return { source, action: rows.length ? \"save_rates\" : \"record_only\", rates: { source_id: source.source_id, rows },\n             fetch: record(source, response, outcome, hash, { rate_rows: rows.length }) };\n  }\n\n  const candidates = blocks.filter((b) => isCandidate(b.text));\n  const classified = candidates.map((b) => classify(b.text, b.section));\n  const unclassified = candidates.filter((_, i) => !classified[i]).map((b) => b.text);\n  const { variants, conflicts } = compileProduct(classified);\n  return {\n    source, action: \"eligibility\",\n    analysis: { compiled: { variants }, conflicts, classified: classified.filter(Boolean), unclassified,\n                pageText: blocks.map((b) => `${b.section} ${b.text}`).join(\"\\n\") },\n    fetch: record(source, response, \"parsed\", hash, { blocks: blocks.length, candidates: candidates.length,\n                                                       regex: classified.filter(Boolean).length,\n                                                       unclassified: unclassified.length, conflicts: conflicts.length }),\n  };\n}\n\nconst needsEmbeddings = (a) => a.analysis.unclassified.length > 0;\nconst embedRequest = (a) => buildEmbedRequest(a.analysis.unclassified);\n\nfunction attachMeaning(a, embedResponse) {\n  const meaning = classifyByMeaning(a.analysis.unclassified, embedResponse);\n  const offset = embedResponse.embeddings.length - a.analysis.unclassified.length;\n  const vectors = embedResponse.embeddings.slice(offset).map((e) => e.values);\n  const newNotes = meaning.filter((m) => m.category === \"needs_unknown_data\").map((m) => m.text);\n  const noteVectors = newNotes.map((t) => vectors[a.analysis.unclassified.indexOf(t)]);\n  const deduped = dedupeNotes(newNotes, noteVectors);\n  const variants = a.analysis.compiled.variants.map((v) => ({ ...v, notes: [...new Set([...v.notes, ...deduped])] }));\n  return { ...a, analysis: { ...a.analysis, compiled: { variants }, meaning } };\n}\n\nconst needsGemini = (a) => a.analysis.conflicts.length > 0;\nconst geminiRequest = (a, lenderName) => buildResolveRequest(lenderName, a.analysis.conflicts, a.analysis.pageText);\n\nfunction finalizeProducts(a, geminiResponse) {\n  const resolved = geminiResponse && needsGemini(a)\n    ? applyResolution(a.analysis.compiled, a.analysis.conflicts, geminiResponse, a.analysis.pageText)\n    : { variants: a.analysis.compiled.variants, accepted: 0, rejected: [] };\n  const criteria = [\n    ...a.analysis.classified.map((c) => ({ text: c.quote, section: c.section || \"\", category: c.category,\n                                          classified_by: \"regex\", rules: c.rules })),\n    ...(a.analysis.meaning || []).map((m) => ({ text: m.text, section: \"\", category: m.category,\n                                               classified_by: \"embedding\", rules: [] })),\n  ];\n  return {\n    save: { source_id: a.source.source_id, url: a.source.url, variants: resolved.variants, criteria },\n    stats: { ...a.fetch.stats, llm_accepted: resolved.accepted, llm_rejected: resolved.rejected.length },\n  };\n}\n\n\n// ---- node body ----\nconst a = $('Prepare embeddings').item.json;\nreturn { json: attachMeaning(a, $json) };"
+      }
+    },
+    {
+      "id": "needs-gemini-",
+      "name": "Needs Gemini?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4680,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.analysis.conflicts.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "prepare-gemini",
+      "name": "Prepare Gemini",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4940,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Readable text from raw HTML without a DOM: n8n Code nodes have no HTML parser available.\nconst ENTITIES = { amp: \"&\", lt: \"<\", gt: \">\", quot: '\"', apos: \"'\", nbsp: \" \", rsquo: \"’\", lsquo: \"‘\",\n  rdquo: \"”\", ldquo: \"“\", ndash: \"–\", mdash: \"—\", hellip: \"…\", rupee: \"₹\" };\nconst DROP = /<(script|style|noscript|svg|nav|header|footer)\\b[\\s\\S]*?<\\/\\1\\s*>/gi;\nconst BLOCK = /<(p|li|td|th|h[1-4])\\b[^>]*>([\\s\\S]*?)<\\/\\1\\s*>/gi;\n\nfunction decodeEntities(s) {\n  return s.replace(/&(#x[0-9a-f]+|#\\d+|[a-z]+);/gi, (m, e) => {\n    if (e[0] === \"#\") {\n      const n = e[1].toLowerCase() === \"x\" ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);\n      return Number.isFinite(n) ? String.fromCodePoint(n) : m;\n    }\n    return ENTITIES[e.toLowerCase()] ?? m;\n  });\n}\n\nconst squash = (s) => s.replace(/\\s+/g, \" \").trim();\nconst textOf = (fragment) => squash(decodeEntities(fragment.replace(/<[^>]+>/g, \" \")));\n\n// Blocks of >= minWords words with their nearest preceding h1-h4 heading as `section`.\nfunction sectionedBlocks(html, minWords = 3) {\n  const body = html.replace(DROP, \" \");\n  const out = [], seen = new Set();\n  let section = \"\";\n  for (const m of body.matchAll(BLOCK)) {\n    const text = textOf(m[2]);\n    if (/^h[1-4]$/i.test(m[1])) section = text;\n    if (text.split(\" \").length >= minWords && !seen.has(text)) { seen.add(text); out.push({ text, section }); }\n  }\n  return out;\n}\n\nconst textBlocks = (html, minWords = 3) => sectionedBlocks(html, minWords).map((b) => b.text);\n\nfunction tables(html) {\n  const body = html.replace(DROP, \" \");\n  return [...body.matchAll(/<table\\b[\\s\\S]*?<\\/table\\s*>/gi)].map((t) =>\n    [...t[0].matchAll(/<tr\\b[\\s\\S]*?<\\/tr\\s*>/gi)]\n      .map((tr) => [...tr[0].matchAll(/<t[hd]\\b[^>]*>([\\s\\S]*?)<\\/t[hd]\\s*>/gi)].map((c) => textOf(c[1])))\n      .filter((row) => row.length));\n}\n\n\n// Polite fetching: robots.txt evaluation, content hashing, and response → action mapping.\nconst crypto = require(\"crypto\");\n\nconst USER_AGENT = \"ClickPeLoanEngineBot/1.0 (+https://github.com/SaiSakthidar/loan-eligibility-engine)\";\n\nfunction robotsGroups(txt) {\n  const groups = [];\n  let current = null, lastWasAgent = false;\n  for (const raw of String(txt || \"\").split(/\\r?\\n/)) {\n    const line = raw.replace(/#.*/, \"\").trim();\n    const m = line.match(/^([a-z-]+)\\s*:\\s*(.*)$/i);\n    if (!m) continue;\n    const key = m[1].toLowerCase(), value = m[2].trim();\n    if (key === \"user-agent\") {\n      if (!lastWasAgent) { current = { agents: [], rules: [] }; groups.push(current); }\n      current.agents.push(value.toLowerCase());\n      lastWasAgent = true;\n    } else {\n      lastWasAgent = false;\n      if (current && (key === \"allow\" || key === \"disallow\")) current.rules.push({ allow: key === \"allow\", path: value });\n    }\n  }\n  return groups;\n}\n\nfunction patternToRegex(path) {\n  const escaped = path.replace(/[.+?^${}()|[\\]\\\\]/g, \"\\\\$&\").replace(/\\*/g, \".*\");\n  return new RegExp(\"^\" + (escaped.endsWith(\"\\\\$\") ? escaped.slice(0, -2) + \"$\" : escaped));\n}\n\nfunction isAllowed(robotsTxt, url, agent = USER_AGENT) {\n  const groups = robotsGroups(robotsTxt);\n  const token = agent.split(\"/\")[0].toLowerCase();\n  const group = groups.find((g) => g.agents.some((a) => a !== \"*\" && token.startsWith(a)))\n             || groups.find((g) => g.agents.includes(\"*\"));\n  if (!group) return true;\n  const u = new URL(url), target = u.pathname + u.search;\n  let best = null;\n  for (const r of group.rules) {\n    if (r.path === \"\") continue;                       // \"Disallow:\" with no path allows everything\n    if (patternToRegex(r.path).test(target) && (!best || r.path.length > best.path.length\n        || (r.path.length === best.path.length && r.allow))) best = r;\n  }\n  return best ? best.allow : true;\n}\n\nconst contentHash = (blocks) => crypto.createHash(\"sha256\").update(blocks.join(\"\\n\")).digest(\"hex\");\n\nfunction readResponse(source, response) {\n  const status = Number(response.statusCode);\n  const headers = Object.fromEntries(Object.entries(response.headers || {}).map(([k, v]) => [k.toLowerCase(), v]));\n  if (status === 304) return { action: \"not_modified\" };\n  if (status >= 300 && status < 400 && headers.location) {\n    return { action: \"moved\", location: new URL(headers.location, source.url).toString() };\n  }\n  return status >= 200 && status < 300 ? { action: \"ok\" } : { action: \"error\" };\n}\n\n\n// Interest-rate and processing-fee phrases → numbers (aggregator tables and lender pages).\nconst RATE_RANGE = [5, 45];\nconst pctValues = (t) => [...t.matchAll(/(\\d{1,2}(?:\\.\\d{1,2})?)\\s*%/g)].map((m) => Number(m[1]));\nconst firstSentenceWithPct = (t) => (t.split(/(?<=\\.)\\s+/).find((s) => /\\d\\s*%/.test(s)) || t).trim();\n\nfunction parseRate(text) {\n  const t = text.replace(/\\*/g, \"\");\n  const pcts = pctValues(t).filter((v) => v >= RATE_RANGE[0] && v <= RATE_RANGE[1]);\n  if (!pcts.length) return null;\n  const rangeLike = /\\bto\\b|-|–/.test(t) && pcts.length >= 2;\n  const fixed = t.match(/fixed[^%]*?(\\d{1,2}(?:\\.\\d{1,2})?)\\s*%/i);\n  if (fixed && !rangeLike) return { rate_min: Number(fixed[1]), rate_max: null };   // personal loans are fixed-rate\n  return { rate_min: Math.min(...pcts), rate_max: rangeLike ? Math.max(...pcts) : null };\n}\n\nfunction parseFee(text) {\n  const t = text.replace(/\\*/g, \"\");\n  const gst = /\\+\\s*gst|plus (?:applicable )?(?:gst|taxes)/i.test(t);\n  if (/\\bnil\\b|zero processing/i.test(t)) return { fee_pct: 0, fee_flat: null, fee_plus_gst: false };\n  const pcts = pctValues(t).filter((v) => v <= 10);\n  if (pcts.length) return { fee_pct: Math.max(...pcts), fee_flat: null, fee_plus_gst: gst };   // conservative: worst case\n  const flat = t.match(/(?:rs\\.?|₹|inr)\\s?([\\d,]{3,})/i);\n  return flat ? { fee_pct: null, fee_flat: Number(flat[1].replace(/,/g, \"\")), fee_plus_gst: gst } : null;\n}\n\nfunction parseRateTable(rows) {\n  const header = (rows[0] || []).map((c) => c.toLowerCase());\n  const iLender = header.findIndex((c) => /bank|lender|name/.test(c));\n  const iRate = header.findIndex((c) => /interest|rate/.test(c));\n  const iFee = header.findIndex((c) => /processing|fee/.test(c));\n  if (iLender < 0 || iRate < 0) return [];\n  return rows.slice(1).map((r) => {\n    const rate = parseRate(r[iRate] || \"\");\n    if (!rate) return null;\n    const fee = iFee >= 0 ? parseFee(r[iFee] || \"\") : null;\n    return { lender: r[iLender], ...rate, ...(fee || { fee_pct: null, fee_flat: null, fee_plus_gst: false }),\n             quote: r.join(\" | \") };\n  }).filter(Boolean);\n}\n\nfunction parseKeyValueRates(rows) {\n  let rate = null, fee = null, quotes = [];\n  for (const [key, value] of rows.filter((r) => r.length >= 2)) {\n    if (!rate && /interest rate/i.test(key)) { rate = parseRate(value); if (rate) quotes.push(`${key} ${value}`); }\n    if (!fee && /processing/i.test(key)) { fee = parseFee(value); if (fee) quotes.push(`${key} ${value}`); }\n  }\n  return rate ? { ...rate, ...(fee || { fee_pct: null, fee_flat: null, fee_plus_gst: false }), quote: quotes.join(\" | \") } : null;\n}\n\nconst EXAMPLE = /let['’]s say|for (?:instance|example)|suppose|calculate|total interest/i;\nfunction parseRateProse(blocks) {\n  for (const b of blocks) {\n    if (EXAMPLE.test(b) || !/interest rate/i.test(b)) continue;\n    const rate = parseRate(b);\n    if (rate) return { ...rate, quote: firstSentenceWithPct(b) };\n  }\n  return null;\n}\n\n\n// Regex-first classification of one eligibility sentence into typed rules.\nconst SOFT = /\\b(prefer(?:red)?|ideal(?:ly)?|favou?rable|generally|around|typically|recommended|good|higher chances|improves?)\\b/i;\nconst EXCLUDES_SE = /self[- ]employed[^.]*\\b(?:are not|is not|not eligible|ineligible|cannot)\\b|\\b(?:does not|do not|doesn't) offer[^.]*self[- ]employed/i;\nconst ALLOWS_SE = /self[- ]employed[^.]*\\b(?:are|is|may be|can be)\\s+(?:also\\s+)?eligible|salaried\\s*(?:or|and|\\/)\\s*self[- ]employed|self[- ]employed\\s*(?:or|and|\\/)\\s*salaried/i;\nconst SALARIED_EMPLOYER = /\\b(MNC|private limited|public limited|public sector|PSU|government)\\b/i;\nconst UNKNOWN_DATA = /work experience|years? (?:of )?(?:employment|in business)|employed for at least|business vintage|functioning business|\\bITR\\b|income tax return|current (?:job|employer|company)|residence stability|co-applicant|existing (?:obligations|EMIs?|debts?)|debt-to-income|FOIR/i;\nconst SIGNAL = /cibil|credit score|\\bage\\b|aged|years|income|salary|salaried|self[- ]employed|employ/i;\nconst num = (s) => Number(String(s).replace(/,/g, \"\"));\n\nfunction segmentOf(text) {\n  const se = /self[- ]employed/i.test(text), sal = /\\bsalaried\\b/i.test(text);\n  return se && !sal ? \"self_employed\" : sal && !se ? \"salaried\" : undefined;\n}\n\nfunction classify(sentence, section = \"\") {\n  const s = sentence, rules = [], seg = segmentOf(s) || segmentOf(section);\n  // segment: omitted → sentence segment; null → explicitly unsegmented (a passed `undefined` would re-trigger the default)\n  const add = (field, value, confidence = \"stated\", segment = seg) =>\n    rules.push(segment ? { field, value, confidence, segment } : { field, value, confidence });\n\n  const credit = s.match(/(?:cibil|credit score)[^.]*?\\b([3-9]\\d\\d)\\b/i);\n  if (credit) add(\"credit_min\", num(credit[1]), SOFT.test(s) ? \"inferred\" : \"stated\", null);\n\n  const maturity = s.match(/(?:age at (?:the time of )?(?:loan )?maturity|(?:age )?at the end of (?:the )?(?:loan )?tenure)[^.]*?(\\d{2})/i);\n  if (maturity) add(\"max_age_at_maturity\", num(maturity[1]));\n\n  const perSeg = [...s.matchAll(/(\\d{2})\\s*years?\\s*for\\s*(salaried|self[- ]employed)/gi)];\n  for (const m of perSeg) add(\"age_min\", num(m[1]), \"stated\", /self/i.test(m[2]) ? \"self_employed\" : \"salaried\");\n  if (!perSeg.length) {\n    const range = s.match(/\\b(\\d{2})\\s*(?:years?)?\\s*(?:to|-|–|and)\\s*(?:the maximum age of\\s*)?(\\d{2})\\s*years/i);\n    if (range && /\\bage|aged|years old/i.test(s) && !maturity) { add(\"age_min\", num(range[1])); add(\"age_max\", num(range[2])); }\n    else {\n      const min = s.match(/minimum age[^.]*?(\\d{2})|age[^.]*?minimum[^.]*?(\\d{2})|age (?:should be|of)\\s*(\\d{2})/i);\n      if (min) add(\"age_min\", num(min[1] || min[2] || min[3]));\n      const max = !maturity && s.match(/maximum age[^.]*?(\\d{2})/i);\n      if (max) add(\"age_max\", num(max[1]));\n    }\n  }\n\n  const amounts = [...s.matchAll(/(?:income|salary)[^.₹]*?(?:₹|rs\\.?|inr)\\s?([\\d,]{4,})(?:[^.₹]*?(?:to|up to|-)\\s*(?:₹|rs\\.?|inr)\\s?([\\d,]{4,}))?/gi)];\n  if (amounts.length) {\n    const values = amounts.flatMap((m) => [m[1], m[2]].filter(Boolean).map(num));\n    add(\"income_min\", Math.max(...values), values.length > 1 ? \"inferred\" : \"stated\");\n  }\n\n  if (EXCLUDES_SE.test(s)) add(\"exclude_employment\", \"self_employed\", \"stated\", null);\n  else if (ALLOWS_SE.test(s)) add(\"allow_employment\", [\"salaried\", \"self_employed\"], \"stated\", null);\n  else if (SALARIED_EMPLOYER.test(s) && /employ/i.test(s)) add(\"allow_employment\", [\"salaried\"], \"stated\", null);\n\n  const notes = UNKNOWN_DATA.test(s) ? [s] : [];\n  const category = rules.length ? \"hard_rule\" : notes.length ? \"needs_unknown_data\" : null;\n  return category && { category, rules, notes, quote: s, section, classified_by: \"regex\" };\n}\n\nconst isCandidate = (text) => SIGNAL.test(text) && text.length <= 400 && !text.trim().endsWith(\"?\");\n\n\n// Classified sentences → product variants (one per employment segment) + conflicts for escalation.\nconst NOISE = /\\b(tips?|boost|improve|increase|insurance|floater|child|calculator|blog|for instance|for example|let['’]s say|suppose|you can get|loans? (?:of|up to) ₹|loan amount)\\b/i;\nconst SANITY = { credit_min: [300, 900], income_min: [1000, 10000000], age_min: [18, 80], age_max: [18, 80], max_age_at_maturity: [18, 80] };\nconst MIN_FIELDS = new Set([\"credit_min\", \"income_min\", \"age_min\"]);\nconst inRange = (field, v) => Number.isFinite(v) && v >= SANITY[field][0] && v <= SANITY[field][1];\n\nfunction vote(rules, field) {\n  const stated = rules.filter((r) => r.confidence === \"stated\"), pool = stated.length ? stated : rules;\n  const counts = new Map();\n  for (const r of pool) counts.set(r.value, (counts.get(r.value) || 0) + 1);\n  const top = Math.max(...counts.values());\n  const tied = [...counts].filter(([, n]) => n === top).map(([v]) => v);\n  return { value: MIN_FIELDS.has(field) ? Math.max(...tied) : Math.min(...tied),\n           confidence: stated.length ? \"stated\" : \"inferred\", quotes: [...new Set(pool.map((r) => r.quote))] };\n}\n\nfunction compileProduct(classified) {\n  const kept = classified.filter((c) => c && !NOISE.test(c.quote));\n  const rules = kept.filter((c) => c.category === \"hard_rule\")\n    .flatMap((c) => c.rules.map((r) => ({ ...r, quote: c.quote })))\n    .filter((r) => !(r.field in SANITY) || inRange(r.field, r.value));\n  const notes = [...new Set(kept.flatMap((c) => c.notes))];\n  const excluded = new Set(rules.filter((r) => r.field === \"exclude_employment\").map((r) => r.value));\n  const allowed = new Set(rules.filter((r) => r.field === \"allow_employment\").flatMap((r) => r.value));\n  const employmentStated = allowed.size > 0 || excluded.size > 0;\n  if (allowed.size === 0) allowed.add(\"salaried\");               // bank personal-loan norm when the page is silent\n  for (const e of excluded) allowed.delete(e);\n\n  const variants = [], conflicts = [];\n  for (const segment of [...allowed].sort()) {\n    const fields = {};\n    for (const field of Object.keys(SANITY)) {\n      const own = rules.filter((r) => r.field === field && r.segment === segment);\n      const global = rules.filter((r) => r.field === field && !r.segment);\n      const pick = own.length ? own : global;\n      if (!pick.length) continue;\n      fields[field] = vote(pick, field);\n      const stated = pick.filter((r) => r.confidence === \"stated\");\n      if (new Set(stated.map((r) => r.value)).size > 1) {\n        conflicts.push({ segment, field, candidates: stated.map((r) => ({ value: r.value, quote: r.quote })) });\n      }\n    }\n    const inferred = !employmentStated || Object.values(fields).some((f) => f.confidence === \"inferred\");\n    variants.push({ segment, product_name: \"Personal Loan\", fields,\n                    employment_confidence: employmentStated ? \"stated\" : \"inferred\",\n                    criteria_confidence: inferred ? \"inferred\" : \"stated\", notes });\n  }\n  return { variants, conflicts };\n}\n\n\n// Embedding rung of the ladder: leftover sentences regex could not classify → note vs noise.\nconst EMBED_MODEL = \"models/gemini-embedding-2\";\nconst PROTOTYPES = {\n  needs_unknown_data: [\n    \"Applicants must have at least two years of work experience\",\n    \"Self-employed applicants need two years of income tax returns\",\n    \"The business should have been operational for at least three years\",\n    \"You must have been with your current employer for at least six months\",\n    \"Your existing EMIs and financial obligations affect eligibility\",\n    \"Applicants must be graduates or hold a diploma\",\n    \"You should have lived at your current residence for at least one year\",\n    \"A co-applicant may be required for higher loan amounts\",\n  ],\n  noise: [\n    \"Apply online in minutes and get instant approval\",\n    \"Get the best personal loan offers with attractive interest rates\",\n    \"Use our EMI calculator to plan your repayments\",\n    \"Download the app to track your loan application\",\n    \"Personal loans can be used for travel, weddings or medical emergencies\",\n    \"Contact customer care for any queries\",\n  ],\n};\nconst ORDER = [...PROTOTYPES.needs_unknown_data.map(() => \"needs_unknown_data\"), ...PROTOTYPES.noise.map(() => \"noise\")];\n\nfunction cosine(a, b) {\n  let dot = 0, na = 0, nb = 0;\n  for (let i = 0; i < a.length; i++) { dot += a[i] * b[i]; na += a[i] * a[i]; nb += b[i] * b[i]; }\n  return na && nb ? dot / Math.sqrt(na * nb) : 0;\n}\n\nconst buildEmbedRequest = (sentences) => ({\n  requests: [...PROTOTYPES.needs_unknown_data, ...PROTOTYPES.noise, ...sentences]\n    .map((text) => ({ model: EMBED_MODEL, content: { parts: [{ text }] } })),\n});\n\nfunction classifyByMeaning(sentences, embedResponse, { minScore = 0.55, minMargin = 0.03 } = {}) {\n  const vecs = embedResponse.embeddings.map((e) => e.values);\n  const protos = vecs.slice(0, ORDER.length), mine = vecs.slice(ORDER.length);\n  return sentences.map((text, i) => {\n    const best = {};\n    protos.forEach((p, j) => { const s = cosine(mine[i], p); best[ORDER[j]] = Math.max(best[ORDER[j]] ?? -1, s); });\n    const unknown = best.needs_unknown_data, noise = best.noise;\n    const category = unknown >= minScore && unknown - noise >= minMargin ? \"needs_unknown_data\" : \"noise\";\n    return { text, category, score: Number(Math.max(unknown, noise).toFixed(3)), classified_by: \"embedding\" };\n  });\n}\n\nfunction dedupeNotes(notes, vectors, threshold = 0.92) {\n  const keep = [];\n  notes.forEach((n, i) => { if (!keep.some((k) => cosine(vectors[k], vectors[i]) >= threshold)) keep.push(i); });\n  return keep.map((i) => notes[i]);\n}\n\n\n// LLM rung of the ladder: resolve conflicting extracted values, then verify the answer against the page.\n\nconst GEMINI_MODELS = { primary: \"gemini-3.5-flash\", fallback: \"gemini-3.5-flash-lite\" };\nconst norm = (s) => String(s).toLowerCase().replace(/[’‘]/g, \"'\").replace(/[–—]/g, \"-\").replace(/\\s+/g, \" \").trim();\n\nfunction buildResolveRequest(lender, conflicts, pageText) {\n  const prompt = [\n    `You are checking personal-loan eligibility criteria published by ${lender}.`,\n    \"For each conflict below, choose the ONE candidate value that applies to the given applicant segment.\",\n    \"Use only the page excerpt. Copy the exact supporting sentence from the excerpt into `quote`.\",\n    \"If the excerpt does not decide it, omit that conflict.\",\n    \"\",\n    \"CONFLICTS:\", JSON.stringify(conflicts),\n    \"\",\n    \"PAGE EXCERPT:\", pageText.slice(0, 12000),\n  ].join(\"\\n\");\n  return {\n    contents: [{ role: \"user\", parts: [{ text: prompt }] }],\n    generationConfig: {\n      temperature: 0,\n      responseMimeType: \"application/json\",\n      responseSchema: {\n        type: \"OBJECT\",\n        properties: { resolutions: { type: \"ARRAY\", items: { type: \"OBJECT\", required: [\"segment\", \"field\", \"value\", \"quote\"],\n          properties: { segment: { type: \"STRING\" }, field: { type: \"STRING\" }, value: { type: \"NUMBER\" }, quote: { type: \"STRING\" } } } } },\n        required: [\"resolutions\"],\n      },\n    },\n  };\n}\n\nfunction parseResolutions(response) {\n  try {\n    const text = response?.candidates?.[0]?.content?.parts?.map((p) => p.text || \"\").join(\"\") || \"\";\n    return JSON.parse(text).resolutions || [];\n  } catch { return []; }\n}\n\nfunction applyResolution(compiled, conflicts, response, pageText) {\n  const page = norm(pageText);\n  const variants = structuredClone(compiled.variants);\n  const rejected = [];\n  let accepted = 0;\n  for (const r of parseResolutions(response)) {\n    const conflict = conflicts.find((c) => c.segment === r.segment && c.field === r.field);\n    const variant = variants.find((v) => v.segment === r.segment);\n    let reason = null;\n    if (!conflict || !variant) reason = \"unknown conflict\";\n    else if (!page.includes(norm(r.quote))) reason = \"quote not found on page\";\n    else if (!(r.field in SANITY) || r.value < SANITY[r.field][0] || r.value > SANITY[r.field][1]) reason = \"value out of range\";\n    else if (!conflict.candidates.some((c) => c.value === r.value)) reason = \"value not among candidates\";\n    if (reason) { rejected.push({ segment: r.segment, field: r.field, reason }); continue; }\n    variant.fields[r.field] = { value: r.value, confidence: \"stated\", quotes: [r.quote], resolved_by: \"llm\" };\n    accepted += 1;\n  }\n  return { variants, accepted, rejected };\n}\n\n\n// Code-node entry points. Each takes and returns plain JSON so n8n wiring stays trivial.\n\n\n\n\n\n\n\nconst record = (source, response, outcome, hash = null, stats = {}) => ({\n  source_id: source.source_id, http_status: response ? Number(response.statusCode) : null, outcome,\n  etag: response?.headers?.etag ?? null, last_modified: response?.headers?.[\"last-modified\"] ?? null,\n  content_hash: hash, stats,\n});\n\nfunction checkRobots(source, robotsText) {\n  const allowed = isAllowed(robotsText, source.url);\n  return allowed ? { ...source, allowed } : { ...source, allowed, record: record(source, null, \"robots_disallowed\") };\n}\n\nfunction analysePage(source, response) {\n  const r = readResponse(source, response);\n  if (r.action === \"moved\") return { source, action: \"moved\", move: { source_id: source.source_id, url: r.location },\n                                     fetch: record(source, response, \"moved\") };\n  if (r.action !== \"ok\") return { source, action: \"record_only\",\n                                  fetch: record(source, response, r.action === \"not_modified\" ? \"not_modified\" : \"error\") };\n\n  const html = String(response.body || \"\");\n  const blocks = sectionedBlocks(html);\n  const hash = contentHash(blocks.map((b) => b.text));\n  if (hash === source.content_hash) return { source, action: \"record_only\", fetch: record(source, response, \"unchanged\", hash) };\n\n  if (source.kind !== \"lender_eligibility\") {\n    const tbls = tables(html);\n    const rows = source.kind === \"aggregator_rates\"\n      ? tbls.map(parseRateTable).find((rws) => rws.length) || []\n      : [parseKeyValueRates(tbls.flat()) || parseRateProse(blocks.map((b) => b.text))].filter(Boolean);\n    const outcome = rows.length ? \"parsed\" : \"error\";\n    return { source, action: rows.length ? \"save_rates\" : \"record_only\", rates: { source_id: source.source_id, rows },\n             fetch: record(source, response, outcome, hash, { rate_rows: rows.length }) };\n  }\n\n  const candidates = blocks.filter((b) => isCandidate(b.text));\n  const classified = candidates.map((b) => classify(b.text, b.section));\n  const unclassified = candidates.filter((_, i) => !classified[i]).map((b) => b.text);\n  const { variants, conflicts } = compileProduct(classified);\n  return {\n    source, action: \"eligibility\",\n    analysis: { compiled: { variants }, conflicts, classified: classified.filter(Boolean), unclassified,\n                pageText: blocks.map((b) => `${b.section} ${b.text}`).join(\"\\n\") },\n    fetch: record(source, response, \"parsed\", hash, { blocks: blocks.length, candidates: candidates.length,\n                                                       regex: classified.filter(Boolean).length,\n                                                       unclassified: unclassified.length, conflicts: conflicts.length }),\n  };\n}\n\nconst needsEmbeddings = (a) => a.analysis.unclassified.length > 0;\nconst embedRequest = (a) => buildEmbedRequest(a.analysis.unclassified);\n\nfunction attachMeaning(a, embedResponse) {\n  const meaning = classifyByMeaning(a.analysis.unclassified, embedResponse);\n  const offset = embedResponse.embeddings.length - a.analysis.unclassified.length;\n  const vectors = embedResponse.embeddings.slice(offset).map((e) => e.values);\n  const newNotes = meaning.filter((m) => m.category === \"needs_unknown_data\").map((m) => m.text);\n  const noteVectors = newNotes.map((t) => vectors[a.analysis.unclassified.indexOf(t)]);\n  const deduped = dedupeNotes(newNotes, noteVectors);\n  const variants = a.analysis.compiled.variants.map((v) => ({ ...v, notes: [...new Set([...v.notes, ...deduped])] }));\n  return { ...a, analysis: { ...a.analysis, compiled: { variants }, meaning } };\n}\n\nconst needsGemini = (a) => a.analysis.conflicts.length > 0;\nconst geminiRequest = (a, lenderName) => buildResolveRequest(lenderName, a.analysis.conflicts, a.analysis.pageText);\n\nfunction finalizeProducts(a, geminiResponse) {\n  const resolved = geminiResponse && needsGemini(a)\n    ? applyResolution(a.analysis.compiled, a.analysis.conflicts, geminiResponse, a.analysis.pageText)\n    : { variants: a.analysis.compiled.variants, accepted: 0, rejected: [] };\n  const criteria = [\n    ...a.analysis.classified.map((c) => ({ text: c.quote, section: c.section || \"\", category: c.category,\n                                          classified_by: \"regex\", rules: c.rules })),\n    ...(a.analysis.meaning || []).map((m) => ({ text: m.text, section: \"\", category: m.category,\n                                               classified_by: \"embedding\", rules: [] })),\n  ];\n  return {\n    save: { source_id: a.source.source_id, url: a.source.url, variants: resolved.variants, criteria },\n    stats: { ...a.fetch.stats, llm_accepted: resolved.accepted, llm_rejected: resolved.rejected.length },\n  };\n}\n\n\n// ---- node body ----\nreturn { json: { ...$json, gemini_request: geminiRequest($json, $json.source.lender_name || 'the lender') } };"
+      }
+    },
+    {
+      "id": "resolve-with-gemini",
+      "name": "Resolve with Gemini",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        5200,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.gemini_request) }}",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "",
+          "name": "Gemini API key"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "resolve-with-gemini-lite-",
+      "name": "Resolve with Gemini (lite)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        5460,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($('Prepare Gemini').item.json.gemini_request) }}",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "",
+          "name": "Gemini API key"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "finalize-products",
+      "name": "Finalize products",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5720,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Readable text from raw HTML without a DOM: n8n Code nodes have no HTML parser available.\nconst ENTITIES = { amp: \"&\", lt: \"<\", gt: \">\", quot: '\"', apos: \"'\", nbsp: \" \", rsquo: \"’\", lsquo: \"‘\",\n  rdquo: \"”\", ldquo: \"“\", ndash: \"–\", mdash: \"—\", hellip: \"…\", rupee: \"₹\" };\nconst DROP = /<(script|style|noscript|svg|nav|header|footer)\\b[\\s\\S]*?<\\/\\1\\s*>/gi;\nconst BLOCK = /<(p|li|td|th|h[1-4])\\b[^>]*>([\\s\\S]*?)<\\/\\1\\s*>/gi;\n\nfunction decodeEntities(s) {\n  return s.replace(/&(#x[0-9a-f]+|#\\d+|[a-z]+);/gi, (m, e) => {\n    if (e[0] === \"#\") {\n      const n = e[1].toLowerCase() === \"x\" ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);\n      return Number.isFinite(n) ? String.fromCodePoint(n) : m;\n    }\n    return ENTITIES[e.toLowerCase()] ?? m;\n  });\n}\n\nconst squash = (s) => s.replace(/\\s+/g, \" \").trim();\nconst textOf = (fragment) => squash(decodeEntities(fragment.replace(/<[^>]+>/g, \" \")));\n\n// Blocks of >= minWords words with their nearest preceding h1-h4 heading as `section`.\nfunction sectionedBlocks(html, minWords = 3) {\n  const body = html.replace(DROP, \" \");\n  const out = [], seen = new Set();\n  let section = \"\";\n  for (const m of body.matchAll(BLOCK)) {\n    const text = textOf(m[2]);\n    if (/^h[1-4]$/i.test(m[1])) section = text;\n    if (text.split(\" \").length >= minWords && !seen.has(text)) { seen.add(text); out.push({ text, section }); }\n  }\n  return out;\n}\n\nconst textBlocks = (html, minWords = 3) => sectionedBlocks(html, minWords).map((b) => b.text);\n\nfunction tables(html) {\n  const body = html.replace(DROP, \" \");\n  return [...body.matchAll(/<table\\b[\\s\\S]*?<\\/table\\s*>/gi)].map((t) =>\n    [...t[0].matchAll(/<tr\\b[\\s\\S]*?<\\/tr\\s*>/gi)]\n      .map((tr) => [...tr[0].matchAll(/<t[hd]\\b[^>]*>([\\s\\S]*?)<\\/t[hd]\\s*>/gi)].map((c) => textOf(c[1])))\n      .filter((row) => row.length));\n}\n\n\n// Polite fetching: robots.txt evaluation, content hashing, and response → action mapping.\nconst crypto = require(\"crypto\");\n\nconst USER_AGENT = \"ClickPeLoanEngineBot/1.0 (+https://github.com/SaiSakthidar/loan-eligibility-engine)\";\n\nfunction robotsGroups(txt) {\n  const groups = [];\n  let current = null, lastWasAgent = false;\n  for (const raw of String(txt || \"\").split(/\\r?\\n/)) {\n    const line = raw.replace(/#.*/, \"\").trim();\n    const m = line.match(/^([a-z-]+)\\s*:\\s*(.*)$/i);\n    if (!m) continue;\n    const key = m[1].toLowerCase(), value = m[2].trim();\n    if (key === \"user-agent\") {\n      if (!lastWasAgent) { current = { agents: [], rules: [] }; groups.push(current); }\n      current.agents.push(value.toLowerCase());\n      lastWasAgent = true;\n    } else {\n      lastWasAgent = false;\n      if (current && (key === \"allow\" || key === \"disallow\")) current.rules.push({ allow: key === \"allow\", path: value });\n    }\n  }\n  return groups;\n}\n\nfunction patternToRegex(path) {\n  const escaped = path.replace(/[.+?^${}()|[\\]\\\\]/g, \"\\\\$&\").replace(/\\*/g, \".*\");\n  return new RegExp(\"^\" + (escaped.endsWith(\"\\\\$\") ? escaped.slice(0, -2) + \"$\" : escaped));\n}\n\nfunction isAllowed(robotsTxt, url, agent = USER_AGENT) {\n  const groups = robotsGroups(robotsTxt);\n  const token = agent.split(\"/\")[0].toLowerCase();\n  const group = groups.find((g) => g.agents.some((a) => a !== \"*\" && token.startsWith(a)))\n             || groups.find((g) => g.agents.includes(\"*\"));\n  if (!group) return true;\n  const u = new URL(url), target = u.pathname + u.search;\n  let best = null;\n  for (const r of group.rules) {\n    if (r.path === \"\") continue;                       // \"Disallow:\" with no path allows everything\n    if (patternToRegex(r.path).test(target) && (!best || r.path.length > best.path.length\n        || (r.path.length === best.path.length && r.allow))) best = r;\n  }\n  return best ? best.allow : true;\n}\n\nconst contentHash = (blocks) => crypto.createHash(\"sha256\").update(blocks.join(\"\\n\")).digest(\"hex\");\n\nfunction readResponse(source, response) {\n  const status = Number(response.statusCode);\n  const headers = Object.fromEntries(Object.entries(response.headers || {}).map(([k, v]) => [k.toLowerCase(), v]));\n  if (status === 304) return { action: \"not_modified\" };\n  if (status >= 300 && status < 400 && headers.location) {\n    return { action: \"moved\", location: new URL(headers.location, source.url).toString() };\n  }\n  return status >= 200 && status < 300 ? { action: \"ok\" } : { action: \"error\" };\n}\n\n\n// Interest-rate and processing-fee phrases → numbers (aggregator tables and lender pages).\nconst RATE_RANGE = [5, 45];\nconst pctValues = (t) => [...t.matchAll(/(\\d{1,2}(?:\\.\\d{1,2})?)\\s*%/g)].map((m) => Number(m[1]));\nconst firstSentenceWithPct = (t) => (t.split(/(?<=\\.)\\s+/).find((s) => /\\d\\s*%/.test(s)) || t).trim();\n\nfunction parseRate(text) {\n  const t = text.replace(/\\*/g, \"\");\n  const pcts = pctValues(t).filter((v) => v >= RATE_RANGE[0] && v <= RATE_RANGE[1]);\n  if (!pcts.length) return null;\n  const rangeLike = /\\bto\\b|-|–/.test(t) && pcts.length >= 2;\n  const fixed = t.match(/fixed[^%]*?(\\d{1,2}(?:\\.\\d{1,2})?)\\s*%/i);\n  if (fixed && !rangeLike) return { rate_min: Number(fixed[1]), rate_max: null };   // personal loans are fixed-rate\n  return { rate_min: Math.min(...pcts), rate_max: rangeLike ? Math.max(...pcts) : null };\n}\n\nfunction parseFee(text) {\n  const t = text.replace(/\\*/g, \"\");\n  const gst = /\\+\\s*gst|plus (?:applicable )?(?:gst|taxes)/i.test(t);\n  if (/\\bnil\\b|zero processing/i.test(t)) return { fee_pct: 0, fee_flat: null, fee_plus_gst: false };\n  const pcts = pctValues(t).filter((v) => v <= 10);\n  if (pcts.length) return { fee_pct: Math.max(...pcts), fee_flat: null, fee_plus_gst: gst };   // conservative: worst case\n  const flat = t.match(/(?:rs\\.?|₹|inr)\\s?([\\d,]{3,})/i);\n  return flat ? { fee_pct: null, fee_flat: Number(flat[1].replace(/,/g, \"\")), fee_plus_gst: gst } : null;\n}\n\nfunction parseRateTable(rows) {\n  const header = (rows[0] || []).map((c) => c.toLowerCase());\n  const iLender = header.findIndex((c) => /bank|lender|name/.test(c));\n  const iRate = header.findIndex((c) => /interest|rate/.test(c));\n  const iFee = header.findIndex((c) => /processing|fee/.test(c));\n  if (iLender < 0 || iRate < 0) return [];\n  return rows.slice(1).map((r) => {\n    const rate = parseRate(r[iRate] || \"\");\n    if (!rate) return null;\n    const fee = iFee >= 0 ? parseFee(r[iFee] || \"\") : null;\n    return { lender: r[iLender], ...rate, ...(fee || { fee_pct: null, fee_flat: null, fee_plus_gst: false }),\n             quote: r.join(\" | \") };\n  }).filter(Boolean);\n}\n\nfunction parseKeyValueRates(rows) {\n  let rate = null, fee = null, quotes = [];\n  for (const [key, value] of rows.filter((r) => r.length >= 2)) {\n    if (!rate && /interest rate/i.test(key)) { rate = parseRate(value); if (rate) quotes.push(`${key} ${value}`); }\n    if (!fee && /processing/i.test(key)) { fee = parseFee(value); if (fee) quotes.push(`${key} ${value}`); }\n  }\n  return rate ? { ...rate, ...(fee || { fee_pct: null, fee_flat: null, fee_plus_gst: false }), quote: quotes.join(\" | \") } : null;\n}\n\nconst EXAMPLE = /let['’]s say|for (?:instance|example)|suppose|calculate|total interest/i;\nfunction parseRateProse(blocks) {\n  for (const b of blocks) {\n    if (EXAMPLE.test(b) || !/interest rate/i.test(b)) continue;\n    const rate = parseRate(b);\n    if (rate) return { ...rate, quote: firstSentenceWithPct(b) };\n  }\n  return null;\n}\n\n\n// Regex-first classification of one eligibility sentence into typed rules.\nconst SOFT = /\\b(prefer(?:red)?|ideal(?:ly)?|favou?rable|generally|around|typically|recommended|good|higher chances|improves?)\\b/i;\nconst EXCLUDES_SE = /self[- ]employed[^.]*\\b(?:are not|is not|not eligible|ineligible|cannot)\\b|\\b(?:does not|do not|doesn't) offer[^.]*self[- ]employed/i;\nconst ALLOWS_SE = /self[- ]employed[^.]*\\b(?:are|is|may be|can be)\\s+(?:also\\s+)?eligible|salaried\\s*(?:or|and|\\/)\\s*self[- ]employed|self[- ]employed\\s*(?:or|and|\\/)\\s*salaried/i;\nconst SALARIED_EMPLOYER = /\\b(MNC|private limited|public limited|public sector|PSU|government)\\b/i;\nconst UNKNOWN_DATA = /work experience|years? (?:of )?(?:employment|in business)|employed for at least|business vintage|functioning business|\\bITR\\b|income tax return|current (?:job|employer|company)|residence stability|co-applicant|existing (?:obligations|EMIs?|debts?)|debt-to-income|FOIR/i;\nconst SIGNAL = /cibil|credit score|\\bage\\b|aged|years|income|salary|salaried|self[- ]employed|employ/i;\nconst num = (s) => Number(String(s).replace(/,/g, \"\"));\n\nfunction segmentOf(text) {\n  const se = /self[- ]employed/i.test(text), sal = /\\bsalaried\\b/i.test(text);\n  return se && !sal ? \"self_employed\" : sal && !se ? \"salaried\" : undefined;\n}\n\nfunction classify(sentence, section = \"\") {\n  const s = sentence, rules = [], seg = segmentOf(s) || segmentOf(section);\n  // segment: omitted → sentence segment; null → explicitly unsegmented (a passed `undefined` would re-trigger the default)\n  const add = (field, value, confidence = \"stated\", segment = seg) =>\n    rules.push(segment ? { field, value, confidence, segment } : { field, value, confidence });\n\n  const credit = s.match(/(?:cibil|credit score)[^.]*?\\b([3-9]\\d\\d)\\b/i);\n  if (credit) add(\"credit_min\", num(credit[1]), SOFT.test(s) ? \"inferred\" : \"stated\", null);\n\n  const maturity = s.match(/(?:age at (?:the time of )?(?:loan )?maturity|(?:age )?at the end of (?:the )?(?:loan )?tenure)[^.]*?(\\d{2})/i);\n  if (maturity) add(\"max_age_at_maturity\", num(maturity[1]));\n\n  const perSeg = [...s.matchAll(/(\\d{2})\\s*years?\\s*for\\s*(salaried|self[- ]employed)/gi)];\n  for (const m of perSeg) add(\"age_min\", num(m[1]), \"stated\", /self/i.test(m[2]) ? \"self_employed\" : \"salaried\");\n  if (!perSeg.length) {\n    const range = s.match(/\\b(\\d{2})\\s*(?:years?)?\\s*(?:to|-|–|and)\\s*(?:the maximum age of\\s*)?(\\d{2})\\s*years/i);\n    if (range && /\\bage|aged|years old/i.test(s) && !maturity) { add(\"age_min\", num(range[1])); add(\"age_max\", num(range[2])); }\n    else {\n      const min = s.match(/minimum age[^.]*?(\\d{2})|age[^.]*?minimum[^.]*?(\\d{2})|age (?:should be|of)\\s*(\\d{2})/i);\n      if (min) add(\"age_min\", num(min[1] || min[2] || min[3]));\n      const max = !maturity && s.match(/maximum age[^.]*?(\\d{2})/i);\n      if (max) add(\"age_max\", num(max[1]));\n    }\n  }\n\n  const amounts = [...s.matchAll(/(?:income|salary)[^.₹]*?(?:₹|rs\\.?|inr)\\s?([\\d,]{4,})(?:[^.₹]*?(?:to|up to|-)\\s*(?:₹|rs\\.?|inr)\\s?([\\d,]{4,}))?/gi)];\n  if (amounts.length) {\n    const values = amounts.flatMap((m) => [m[1], m[2]].filter(Boolean).map(num));\n    add(\"income_min\", Math.max(...values), values.length > 1 ? \"inferred\" : \"stated\");\n  }\n\n  if (EXCLUDES_SE.test(s)) add(\"exclude_employment\", \"self_employed\", \"stated\", null);\n  else if (ALLOWS_SE.test(s)) add(\"allow_employment\", [\"salaried\", \"self_employed\"], \"stated\", null);\n  else if (SALARIED_EMPLOYER.test(s) && /employ/i.test(s)) add(\"allow_employment\", [\"salaried\"], \"stated\", null);\n\n  const notes = UNKNOWN_DATA.test(s) ? [s] : [];\n  const category = rules.length ? \"hard_rule\" : notes.length ? \"needs_unknown_data\" : null;\n  return category && { category, rules, notes, quote: s, section, classified_by: \"regex\" };\n}\n\nconst isCandidate = (text) => SIGNAL.test(text) && text.length <= 400 && !text.trim().endsWith(\"?\");\n\n\n// Classified sentences → product variants (one per employment segment) + conflicts for escalation.\nconst NOISE = /\\b(tips?|boost|improve|increase|insurance|floater|child|calculator|blog|for instance|for example|let['’]s say|suppose|you can get|loans? (?:of|up to) ₹|loan amount)\\b/i;\nconst SANITY = { credit_min: [300, 900], income_min: [1000, 10000000], age_min: [18, 80], age_max: [18, 80], max_age_at_maturity: [18, 80] };\nconst MIN_FIELDS = new Set([\"credit_min\", \"income_min\", \"age_min\"]);\nconst inRange = (field, v) => Number.isFinite(v) && v >= SANITY[field][0] && v <= SANITY[field][1];\n\nfunction vote(rules, field) {\n  const stated = rules.filter((r) => r.confidence === \"stated\"), pool = stated.length ? stated : rules;\n  const counts = new Map();\n  for (const r of pool) counts.set(r.value, (counts.get(r.value) || 0) + 1);\n  const top = Math.max(...counts.values());\n  const tied = [...counts].filter(([, n]) => n === top).map(([v]) => v);\n  return { value: MIN_FIELDS.has(field) ? Math.max(...tied) : Math.min(...tied),\n           confidence: stated.length ? \"stated\" : \"inferred\", quotes: [...new Set(pool.map((r) => r.quote))] };\n}\n\nfunction compileProduct(classified) {\n  const kept = classified.filter((c) => c && !NOISE.test(c.quote));\n  const rules = kept.filter((c) => c.category === \"hard_rule\")\n    .flatMap((c) => c.rules.map((r) => ({ ...r, quote: c.quote })))\n    .filter((r) => !(r.field in SANITY) || inRange(r.field, r.value));\n  const notes = [...new Set(kept.flatMap((c) => c.notes))];\n  const excluded = new Set(rules.filter((r) => r.field === \"exclude_employment\").map((r) => r.value));\n  const allowed = new Set(rules.filter((r) => r.field === \"allow_employment\").flatMap((r) => r.value));\n  const employmentStated = allowed.size > 0 || excluded.size > 0;\n  if (allowed.size === 0) allowed.add(\"salaried\");               // bank personal-loan norm when the page is silent\n  for (const e of excluded) allowed.delete(e);\n\n  const variants = [], conflicts = [];\n  for (const segment of [...allowed].sort()) {\n    const fields = {};\n    for (const field of Object.keys(SANITY)) {\n      const own = rules.filter((r) => r.field === field && r.segment === segment);\n      const global = rules.filter((r) => r.field === field && !r.segment);\n      const pick = own.length ? own : global;\n      if (!pick.length) continue;\n      fields[field] = vote(pick, field);\n      const stated = pick.filter((r) => r.confidence === \"stated\");\n      if (new Set(stated.map((r) => r.value)).size > 1) {\n        conflicts.push({ segment, field, candidates: stated.map((r) => ({ value: r.value, quote: r.quote })) });\n      }\n    }\n    const inferred = !employmentStated || Object.values(fields).some((f) => f.confidence === \"inferred\");\n    variants.push({ segment, product_name: \"Personal Loan\", fields,\n                    employment_confidence: employmentStated ? \"stated\" : \"inferred\",\n                    criteria_confidence: inferred ? \"inferred\" : \"stated\", notes });\n  }\n  return { variants, conflicts };\n}\n\n\n// Embedding rung of the ladder: leftover sentences regex could not classify → note vs noise.\nconst EMBED_MODEL = \"models/gemini-embedding-2\";\nconst PROTOTYPES = {\n  needs_unknown_data: [\n    \"Applicants must have at least two years of work experience\",\n    \"Self-employed applicants need two years of income tax returns\",\n    \"The business should have been operational for at least three years\",\n    \"You must have been with your current employer for at least six months\",\n    \"Your existing EMIs and financial obligations affect eligibility\",\n    \"Applicants must be graduates or hold a diploma\",\n    \"You should have lived at your current residence for at least one year\",\n    \"A co-applicant may be required for higher loan amounts\",\n  ],\n  noise: [\n    \"Apply online in minutes and get instant approval\",\n    \"Get the best personal loan offers with attractive interest rates\",\n    \"Use our EMI calculator to plan your repayments\",\n    \"Download the app to track your loan application\",\n    \"Personal loans can be used for travel, weddings or medical emergencies\",\n    \"Contact customer care for any queries\",\n  ],\n};\nconst ORDER = [...PROTOTYPES.needs_unknown_data.map(() => \"needs_unknown_data\"), ...PROTOTYPES.noise.map(() => \"noise\")];\n\nfunction cosine(a, b) {\n  let dot = 0, na = 0, nb = 0;\n  for (let i = 0; i < a.length; i++) { dot += a[i] * b[i]; na += a[i] * a[i]; nb += b[i] * b[i]; }\n  return na && nb ? dot / Math.sqrt(na * nb) : 0;\n}\n\nconst buildEmbedRequest = (sentences) => ({\n  requests: [...PROTOTYPES.needs_unknown_data, ...PROTOTYPES.noise, ...sentences]\n    .map((text) => ({ model: EMBED_MODEL, content: { parts: [{ text }] } })),\n});\n\nfunction classifyByMeaning(sentences, embedResponse, { minScore = 0.55, minMargin = 0.03 } = {}) {\n  const vecs = embedResponse.embeddings.map((e) => e.values);\n  const protos = vecs.slice(0, ORDER.length), mine = vecs.slice(ORDER.length);\n  return sentences.map((text, i) => {\n    const best = {};\n    protos.forEach((p, j) => { const s = cosine(mine[i], p); best[ORDER[j]] = Math.max(best[ORDER[j]] ?? -1, s); });\n    const unknown = best.needs_unknown_data, noise = best.noise;\n    const category = unknown >= minScore && unknown - noise >= minMargin ? \"needs_unknown_data\" : \"noise\";\n    return { text, category, score: Number(Math.max(unknown, noise).toFixed(3)), classified_by: \"embedding\" };\n  });\n}\n\nfunction dedupeNotes(notes, vectors, threshold = 0.92) {\n  const keep = [];\n  notes.forEach((n, i) => { if (!keep.some((k) => cosine(vectors[k], vectors[i]) >= threshold)) keep.push(i); });\n  return keep.map((i) => notes[i]);\n}\n\n\n// LLM rung of the ladder: resolve conflicting extracted values, then verify the answer against the page.\n\nconst GEMINI_MODELS = { primary: \"gemini-3.5-flash\", fallback: \"gemini-3.5-flash-lite\" };\nconst norm = (s) => String(s).toLowerCase().replace(/[’‘]/g, \"'\").replace(/[–—]/g, \"-\").replace(/\\s+/g, \" \").trim();\n\nfunction buildResolveRequest(lender, conflicts, pageText) {\n  const prompt = [\n    `You are checking personal-loan eligibility criteria published by ${lender}.`,\n    \"For each conflict below, choose the ONE candidate value that applies to the given applicant segment.\",\n    \"Use only the page excerpt. Copy the exact supporting sentence from the excerpt into `quote`.\",\n    \"If the excerpt does not decide it, omit that conflict.\",\n    \"\",\n    \"CONFLICTS:\", JSON.stringify(conflicts),\n    \"\",\n    \"PAGE EXCERPT:\", pageText.slice(0, 12000),\n  ].join(\"\\n\");\n  return {\n    contents: [{ role: \"user\", parts: [{ text: prompt }] }],\n    generationConfig: {\n      temperature: 0,\n      responseMimeType: \"application/json\",\n      responseSchema: {\n        type: \"OBJECT\",\n        properties: { resolutions: { type: \"ARRAY\", items: { type: \"OBJECT\", required: [\"segment\", \"field\", \"value\", \"quote\"],\n          properties: { segment: { type: \"STRING\" }, field: { type: \"STRING\" }, value: { type: \"NUMBER\" }, quote: { type: \"STRING\" } } } } },\n        required: [\"resolutions\"],\n      },\n    },\n  };\n}\n\nfunction parseResolutions(response) {\n  try {\n    const text = response?.candidates?.[0]?.content?.parts?.map((p) => p.text || \"\").join(\"\") || \"\";\n    return JSON.parse(text).resolutions || [];\n  } catch { return []; }\n}\n\nfunction applyResolution(compiled, conflicts, response, pageText) {\n  const page = norm(pageText);\n  const variants = structuredClone(compiled.variants);\n  const rejected = [];\n  let accepted = 0;\n  for (const r of parseResolutions(response)) {\n    const conflict = conflicts.find((c) => c.segment === r.segment && c.field === r.field);\n    const variant = variants.find((v) => v.segment === r.segment);\n    let reason = null;\n    if (!conflict || !variant) reason = \"unknown conflict\";\n    else if (!page.includes(norm(r.quote))) reason = \"quote not found on page\";\n    else if (!(r.field in SANITY) || r.value < SANITY[r.field][0] || r.value > SANITY[r.field][1]) reason = \"value out of range\";\n    else if (!conflict.candidates.some((c) => c.value === r.value)) reason = \"value not among candidates\";\n    if (reason) { rejected.push({ segment: r.segment, field: r.field, reason }); continue; }\n    variant.fields[r.field] = { value: r.value, confidence: \"stated\", quotes: [r.quote], resolved_by: \"llm\" };\n    accepted += 1;\n  }\n  return { variants, accepted, rejected };\n}\n\n\n// Code-node entry points. Each takes and returns plain JSON so n8n wiring stays trivial.\n\n\n\n\n\n\n\nconst record = (source, response, outcome, hash = null, stats = {}) => ({\n  source_id: source.source_id, http_status: response ? Number(response.statusCode) : null, outcome,\n  etag: response?.headers?.etag ?? null, last_modified: response?.headers?.[\"last-modified\"] ?? null,\n  content_hash: hash, stats,\n});\n\nfunction checkRobots(source, robotsText) {\n  const allowed = isAllowed(robotsText, source.url);\n  return allowed ? { ...source, allowed } : { ...source, allowed, record: record(source, null, \"robots_disallowed\") };\n}\n\nfunction analysePage(source, response) {\n  const r = readResponse(source, response);\n  if (r.action === \"moved\") return { source, action: \"moved\", move: { source_id: source.source_id, url: r.location },\n                                     fetch: record(source, response, \"moved\") };\n  if (r.action !== \"ok\") return { source, action: \"record_only\",\n                                  fetch: record(source, response, r.action === \"not_modified\" ? \"not_modified\" : \"error\") };\n\n  const html = String(response.body || \"\");\n  const blocks = sectionedBlocks(html);\n  const hash = contentHash(blocks.map((b) => b.text));\n  if (hash === source.content_hash) return { source, action: \"record_only\", fetch: record(source, response, \"unchanged\", hash) };\n\n  if (source.kind !== \"lender_eligibility\") {\n    const tbls = tables(html);\n    const rows = source.kind === \"aggregator_rates\"\n      ? tbls.map(parseRateTable).find((rws) => rws.length) || []\n      : [parseKeyValueRates(tbls.flat()) || parseRateProse(blocks.map((b) => b.text))].filter(Boolean);\n    const outcome = rows.length ? \"parsed\" : \"error\";\n    return { source, action: rows.length ? \"save_rates\" : \"record_only\", rates: { source_id: source.source_id, rows },\n             fetch: record(source, response, outcome, hash, { rate_rows: rows.length }) };\n  }\n\n  const candidates = blocks.filter((b) => isCandidate(b.text));\n  const classified = candidates.map((b) => classify(b.text, b.section));\n  const unclassified = candidates.filter((_, i) => !classified[i]).map((b) => b.text);\n  const { variants, conflicts } = compileProduct(classified);\n  return {\n    source, action: \"eligibility\",\n    analysis: { compiled: { variants }, conflicts, classified: classified.filter(Boolean), unclassified,\n                pageText: blocks.map((b) => `${b.section} ${b.text}`).join(\"\\n\") },\n    fetch: record(source, response, \"parsed\", hash, { blocks: blocks.length, candidates: candidates.length,\n                                                       regex: classified.filter(Boolean).length,\n                                                       unclassified: unclassified.length, conflicts: conflicts.length }),\n  };\n}\n\nconst needsEmbeddings = (a) => a.analysis.unclassified.length > 0;\nconst embedRequest = (a) => buildEmbedRequest(a.analysis.unclassified);\n\nfunction attachMeaning(a, embedResponse) {\n  const meaning = classifyByMeaning(a.analysis.unclassified, embedResponse);\n  const offset = embedResponse.embeddings.length - a.analysis.unclassified.length;\n  const vectors = embedResponse.embeddings.slice(offset).map((e) => e.values);\n  const newNotes = meaning.filter((m) => m.category === \"needs_unknown_data\").map((m) => m.text);\n  const noteVectors = newNotes.map((t) => vectors[a.analysis.unclassified.indexOf(t)]);\n  const deduped = dedupeNotes(newNotes, noteVectors);\n  const variants = a.analysis.compiled.variants.map((v) => ({ ...v, notes: [...new Set([...v.notes, ...deduped])] }));\n  return { ...a, analysis: { ...a.analysis, compiled: { variants }, meaning } };\n}\n\nconst needsGemini = (a) => a.analysis.conflicts.length > 0;\nconst geminiRequest = (a, lenderName) => buildResolveRequest(lenderName, a.analysis.conflicts, a.analysis.pageText);\n\nfunction finalizeProducts(a, geminiResponse) {\n  const resolved = geminiResponse && needsGemini(a)\n    ? applyResolution(a.analysis.compiled, a.analysis.conflicts, geminiResponse, a.analysis.pageText)\n    : { variants: a.analysis.compiled.variants, accepted: 0, rejected: [] };\n  const criteria = [\n    ...a.analysis.classified.map((c) => ({ text: c.quote, section: c.section || \"\", category: c.category,\n                                          classified_by: \"regex\", rules: c.rules })),\n    ...(a.analysis.meaning || []).map((m) => ({ text: m.text, section: \"\", category: m.category,\n                                               classified_by: \"embedding\", rules: [] })),\n  ];\n  return {\n    save: { source_id: a.source.source_id, url: a.source.url, variants: resolved.variants, criteria },\n    stats: { ...a.fetch.stats, llm_accepted: resolved.accepted, llm_rejected: resolved.rejected.length },\n  };\n}\n\n\n// ---- node body ----\nconst fromGemini = $json.candidates !== undefined || $json.error !== undefined;\nconst a = fromGemini ? $('Prepare Gemini').item.json : $json;\nreturn { json: finalizeProducts(a, fromGemini ? $json : null) };"
+      }
+    },
+    {
+      "id": "save-products",
+      "name": "Save products",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        5980,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT upsert_product_variants($1::jsonb)",
+        "options": {
+          "queryReplacement": "={{ JSON.stringify($json.save) }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "",
+          "name": "RDS loans"
+        }
+      }
+    },
+    {
+      "id": "record-fetch",
+      "name": "Record fetch",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        6240,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT record_fetch($1::jsonb)",
+        "options": {
+          "queryReplacement": "={{ JSON.stringify({ ...$('Analyse page').item.json.fetch, stats: $('Analyse page').item.json.fetch.stats }) }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "",
+          "name": "RDS loans"
+        }
+      }
+    },
+    {
+      "id": "finish-run",
+      "name": "Finish run",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        6500,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT finish_crawl_run($1::jsonb) AS result",
+        "options": {
+          "queryReplacement": "={{ JSON.stringify({ run_started: $('Load sources').first().json.run_started }) }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "",
+          "name": "RDS loans"
+        }
+      }
+    },
+    {
+      "id": "products-changed-",
+      "name": "Products changed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        6760,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.result.changed_since_start.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "hand-off-to-workflow-b-plan-3-",
+      "name": "Hand off to Workflow B (Plan 3)",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        7020,
+        0
+      ],
+      "parameters": {}
+    }
+  ],
+  "connections": {
+    "Every day 08:30 IST": {
+      "main": [
+        [
+          {
+            "node": "Load sources",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run now": {
+      "main": [
+        [
+          {
+            "node": "Load sources",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load sources": {
+      "main": [
+        [
+          {
+            "node": "Each source",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Each source": {
+      "main": [
+        [
+          {
+            "node": "Finish run",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Fetch robots.txt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch robots.txt": {
+      "main": [
+        [
+          {
+            "node": "Check robots",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check robots": {
+      "main": [
+        [
+          {
+            "node": "Allowed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Allowed?": {
+      "main": [
+        [
+          {
+            "node": "Fetch page",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Record robots skip",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record robots skip": {
+      "main": [
+        [
+          {
+            "node": "Each source",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch page": {
+      "main": [
+        [
+          {
+            "node": "Analyse page",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Analyse page": {
+      "main": [
+        [
+          {
+            "node": "Route",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route": {
+      "main": [
+        [
+          {
+            "node": "Move source",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Record fetch",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Save rates",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Needs embeddings?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Move source": {
+      "main": [
+        [
+          {
+            "node": "Record fetch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save rates": {
+      "main": [
+        [
+          {
+            "node": "Record fetch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Needs embeddings?": {
+      "main": [
+        [
+          {
+            "node": "Prepare embeddings",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Needs Gemini?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare embeddings": {
+      "main": [
+        [
+          {
+            "node": "Embed leftovers",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Embed leftovers": {
+      "main": [
+        [
+          {
+            "node": "Classify by meaning",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Classify by meaning": {
+      "main": [
+        [
+          {
+            "node": "Needs Gemini?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Needs Gemini?": {
+      "main": [
+        [
+          {
+            "node": "Prepare Gemini",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Finalize products",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Gemini": {
+      "main": [
+        [
+          {
+            "node": "Resolve with Gemini",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Resolve with Gemini": {
+      "main": [
+        [
+          {
+            "node": "Finalize products",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Resolve with Gemini (lite)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Resolve with Gemini (lite)": {
+      "main": [
+        [
+          {
+            "node": "Finalize products",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Finalize products",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Finalize products": {
+      "main": [
+        [
+          {
+            "node": "Save products",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save products": {
+      "main": [
+        [
+          {
+            "node": "Record fetch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record fetch": {
+      "main": [
+        [
+          {
+            "node": "Each source",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Finish run": {
+      "main": [
+        [
+          {
+            "node": "Products changed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Products changed?": {
+      "main": [
+        [
+          {
+            "node": "Hand off to Workflow B (Plan 3)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata",
+    "saveManualExecutions": true
+  }
+}

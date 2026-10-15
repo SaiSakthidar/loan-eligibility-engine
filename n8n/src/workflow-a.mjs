@@ -1,0 +1,100 @@
+// Workflow A — Product Discovery. Node graph only; all logic is in n8n/lib (inlined at build time).
+const LIBS = ["html", "fetch", "rates", "criteria", "compile", "semantic", "gemini", "pipeline"];
+const PG = { postgres: { id: "", name: "RDS loans" } };
+const GEMINI = { httpHeaderAuth: { id: "", name: "Gemini API key" } };
+const API = "https://generativelanguage.googleapis.com/v1beta/models";
+let x = 0;
+const pos = () => [(x += 260), 0];
+
+const node = (name, type, typeVersion, parameters, extra = {}) =>
+  ({ id: name.toLowerCase().replace(/[^a-z0-9]+/g, "-"), name, type, typeVersion, position: pos(), parameters, ...extra });
+const code = (inline, name, body) => node(name, "n8n-nodes-base.code", 2,
+  { mode: "runOnceForEachItem", jsCode: `${inline(LIBS)}\n// ---- node body ----\n${body}` });
+const pg = (name, query, param) => node(name, "n8n-nodes-base.postgres", 2.5,
+  { operation: "executeQuery", query, options: param ? { queryReplacement: param } : {} }, { credentials: PG });
+const cond = (expr) => ({ conditions: { options: { caseSensitive: true, leftValue: "", typeValidation: "loose", version: 2 },
+  conditions: [{ id: "c1", leftValue: `={{ ${expr} }}`, rightValue: "", operator: { type: "boolean", operation: "true", singleValue: true } }],
+  combinator: "and" }, options: {} });
+const iff = (name, expr) => node(name, "n8n-nodes-base.if", 2.2, cond(expr));
+const geminiPost = (name, model, body) => node(name, "n8n-nodes-base.httpRequest", 4.2, {
+  method: "POST", url: `${API}/${model}:generateContent`, authentication: "genericCredentialType",
+  genericAuthType: "httpHeaderAuth", sendBody: true, specifyBody: "json", jsonBody: `={{ JSON.stringify(${body}) }}`,
+  options: { timeout: 60000 } }, { credentials: GEMINI, retryOnFail: true, maxTries: 3, waitBetweenTries: 5000, onError: "continueErrorOutput" });
+const route = (values) => ({ rules: { values: values.map((v) => ({ conditions: { options: { caseSensitive: true, leftValue: "", typeValidation: "strict", version: 2 },
+  conditions: [{ id: v, leftValue: "={{ $json.action }}", rightValue: v, operator: { type: "string", operation: "equals" } }], combinator: "and" },
+  renameOutput: true, outputKey: v })) }, options: {} });
+
+export function workflowA({ inline }) {
+  x = 0;
+  const nodes = [
+    node("Every day 08:30 IST", "n8n-nodes-base.scheduleTrigger", 1.2, { rule: { interval: [{ field: "cronExpression", expression: "30 8 * * *" }] } }),
+    node("Run now", "n8n-nodes-base.manualTrigger", 1, {}),
+    pg("Load sources", "SELECT * FROM crawl_targets()"),
+    node("Each source", "n8n-nodes-base.splitInBatches", 3, { batchSize: 1, options: {} }),
+    node("Fetch robots.txt", "n8n-nodes-base.httpRequest", 4.2, { method: "GET", url: "={{ $json.origin }}/robots.txt",
+      sendHeaders: true, headerParameters: { parameters: [{ name: "User-Agent", value: "ClickPeLoanEngineBot/1.0 (+https://github.com/SaiSakthidar/loan-eligibility-engine)" }] },
+      options: { timeout: 10000, response: { response: { fullResponse: true, neverError: true, responseFormat: "text" } } } }),
+    code(inline, "Check robots", "const src = $('Each source').item.json;\nreturn { json: checkRobots(src, $json.statusCode === 200 ? $json.body : '') };"),
+    iff("Allowed?", "$json.allowed"),
+    pg("Record robots skip", "SELECT record_fetch($1::jsonb)", "={{ JSON.stringify($json.record) }}"),
+    node("Fetch page", "n8n-nodes-base.httpRequest", 4.2, { method: "GET", url: "={{ $('Each source').item.json.url }}",
+      sendHeaders: true, headerParameters: { parameters: [
+        { name: "User-Agent", value: "ClickPeLoanEngineBot/1.0 (+https://github.com/SaiSakthidar/loan-eligibility-engine)" },
+        { name: "If-None-Match", value: "={{ $('Each source').item.json.etag || '' }}" },
+        { name: "If-Modified-Since", value: "={{ $('Each source').item.json.last_modified || '' }}" }] },
+      options: { timeout: 20000, redirect: { redirect: { followRedirects: false } },
+                 response: { response: { fullResponse: true, neverError: true, responseFormat: "text" } } } },
+      { retryOnFail: true, maxTries: 3, waitBetweenTries: 2000 }),
+    code(inline, "Analyse page", "return { json: analysePage($('Each source').item.json, $json) };"),
+    node("Route", "n8n-nodes-base.switch", 3.2, route(["moved", "record_only", "save_rates", "eligibility"])),
+    pg("Move source", "SELECT move_source($1::jsonb)", "={{ JSON.stringify($('Analyse page').item.json.move) }}"),
+    pg("Save rates", "SELECT upsert_lender_rates($1::jsonb)", "={{ JSON.stringify($('Analyse page').item.json.rates) }}"),
+    iff("Needs embeddings?", "$json.analysis.unclassified.length > 0"),
+    node("Embed leftovers", "n8n-nodes-base.httpRequest", 4.2, { method: "POST", url: `${API}/gemini-embedding-2:batchEmbedContents`,
+      authentication: "genericCredentialType", genericAuthType: "httpHeaderAuth", sendBody: true, specifyBody: "json",
+      jsonBody: "={{ JSON.stringify($json.embed_request) }}", options: { timeout: 60000 } },
+      { credentials: GEMINI, retryOnFail: true, maxTries: 3, waitBetweenTries: 5000 }),
+    code(inline, "Prepare embeddings", "return { json: { ...$json, embed_request: embedRequest($json) } };"),
+    code(inline, "Classify by meaning", "const a = $('Prepare embeddings').item.json;\nreturn { json: attachMeaning(a, $json) };"),
+    iff("Needs Gemini?", "$json.analysis.conflicts.length > 0"),
+    code(inline, "Prepare Gemini", "return { json: { ...$json, gemini_request: geminiRequest($json, $json.source.lender_name || 'the lender') } };"),
+    geminiPost("Resolve with Gemini", "gemini-3.5-flash", "$json.gemini_request"),
+    geminiPost("Resolve with Gemini (lite)", "gemini-3.5-flash-lite", "$('Prepare Gemini').item.json.gemini_request"),
+    code(inline, "Finalize products", [
+      "const fromGemini = $json.candidates !== undefined || $json.error !== undefined;",
+      "const a = fromGemini ? $('Prepare Gemini').item.json : $json;",
+      "return { json: finalizeProducts(a, fromGemini ? $json : null) };"].join("\n")),
+    pg("Save products", "SELECT upsert_product_variants($1::jsonb)", "={{ JSON.stringify($json.save) }}"),
+    pg("Record fetch", "SELECT record_fetch($1::jsonb)",
+       "={{ JSON.stringify({ ...$('Analyse page').item.json.fetch, stats: $('Analyse page').item.json.fetch.stats }) }}"),
+    pg("Finish run", "SELECT finish_crawl_run($1::jsonb) AS result", "={{ JSON.stringify({ run_started: $('Load sources').first().json.run_started }) }}"),
+    iff("Products changed?", "$json.result.changed_since_start.length > 0"),
+    node("Hand off to Workflow B (Plan 3)", "n8n-nodes-base.noOp", 1, {}),
+  ];
+  const link = (from, to, out = 0) => ({ from, to, out });
+  const edges = [
+    link("Every day 08:30 IST", "Load sources"), link("Run now", "Load sources"), link("Load sources", "Each source"),
+    link("Each source", "Finish run", 0), link("Each source", "Fetch robots.txt", 1),
+    link("Fetch robots.txt", "Check robots"), link("Check robots", "Allowed?"),
+    link("Allowed?", "Fetch page", 0), link("Allowed?", "Record robots skip", 1), link("Record robots skip", "Each source"),
+    link("Fetch page", "Analyse page"), link("Analyse page", "Route"),
+    link("Route", "Move source", 0), link("Route", "Record fetch", 1), link("Route", "Save rates", 2), link("Route", "Needs embeddings?", 3),
+    link("Move source", "Record fetch"), link("Save rates", "Record fetch"),
+    link("Needs embeddings?", "Prepare embeddings", 0), link("Needs embeddings?", "Needs Gemini?", 1),
+    link("Prepare embeddings", "Embed leftovers"), link("Embed leftovers", "Classify by meaning"), link("Classify by meaning", "Needs Gemini?"),
+    link("Needs Gemini?", "Prepare Gemini", 0), link("Needs Gemini?", "Finalize products", 1),
+    link("Prepare Gemini", "Resolve with Gemini"), link("Resolve with Gemini", "Finalize products", 0),
+    link("Resolve with Gemini", "Resolve with Gemini (lite)", 1), link("Resolve with Gemini (lite)", "Finalize products", 0),
+    link("Resolve with Gemini (lite)", "Finalize products", 1),
+    link("Finalize products", "Save products"), link("Save products", "Record fetch"), link("Record fetch", "Each source"),
+    link("Finish run", "Products changed?"), link("Products changed?", "Hand off to Workflow B (Plan 3)", 0),
+  ];
+  const connections = {};
+  for (const e of edges) {
+    const outs = (connections[e.from] ??= { main: [] }).main;
+    while (outs.length <= e.out) outs.push([]);
+    outs[e.out].push({ node: e.to, type: "main", index: 0 });
+  }
+  return { name: "A — Product Discovery (crawler)", nodes, connections,
+           settings: { executionOrder: "v1", timezone: "Asia/Kolkata", saveManualExecutions: true } };
+}
