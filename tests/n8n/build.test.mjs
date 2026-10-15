@@ -85,3 +85,10 @@ test("deploy builds can bind instance-specific workflow and credential ids; comm
 test("workflow stays reachable over n8n's MCP after a CLI re-import", () => {
   assert.equal(workflowObject().settings.availableInMCP, true);
 });
+
+test("run finalisation executes once per run, not once per source (Review Focus #1)", () => {
+  // Loop Over Items' "done" output emits every source item; without executeOnce, finish_crawl_run ran 10× per crawl
+  // and a single bad day would add 10 missed crawls (deactivating after one run instead of three).
+  const finish = workflowObject().nodes.find((n) => n.name === "Finish run");
+  assert.equal(finish.executeOnce, true);
+});

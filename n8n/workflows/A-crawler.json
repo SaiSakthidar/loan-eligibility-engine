@@ -679,7 +679,8 @@
           "id": "",
           "name": "RDS loans"
         }
-      }
+      },
+      "executeOnce": true
     },
     {
       "id": "products-changed-",

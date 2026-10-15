@@ -80,7 +80,8 @@ export function workflowA({ inline, ids = {} }) {
     pg("Save products", "SELECT upsert_product_variants($1::jsonb)", "={{ JSON.stringify($json.save) }}"),
     pg("Record fetch", "SELECT record_fetch($1::jsonb)",
        "={{ JSON.stringify({ ...$('Analyse page').item.json.fetch, stats: $('Analyse page').item.json.fetch.stats }) }}"),
-    pg("Finish run", "SELECT finish_crawl_run($1::jsonb) AS result", "={{ JSON.stringify({ run_started: $('Load sources').first().json.run_started }) }}"),
+    { ...pg("Finish run", "SELECT finish_crawl_run($1::jsonb) AS result", "={{ JSON.stringify({ run_started: $('Load sources').first().json.run_started }) }}"),
+      executeOnce: true },   // the loop's "done" output carries every source item
     iff("Products changed?", "$json.result.changed_since_start.length > 0"),
     node("Hand off to Workflow B (Plan 3)", "n8n-nodes-base.noOp", 1, {}),
   ];
