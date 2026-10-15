@@ -26,6 +26,17 @@ provider:
   memorySize: 512
   timeout: 29
   logRetentionInDays: 14
+  # Stateful resources may be modified in place but never replaced or deleted by a deploy:
+  # if CloudFormation decides an update needs replacement, the deploy fails and rolls back.
+  stackPolicy:
+    - Effect: Allow
+      Principal: "*"
+      Action: "Update:*"
+      Resource: "*"
+    - Effect: Deny
+      Principal: "*"
+      Action: ["Update:Replace", "Update:Delete"]
+      Resource: ["LogicalResourceId/Database", "LogicalResourceId/N8nInstance"]
   vpc:
     securityGroupIds:
       - !GetAtt LambdaSecurityGroup.GroupId
