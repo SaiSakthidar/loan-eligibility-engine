@@ -81,3 +81,7 @@ test("deploy builds can bind instance-specific workflow and credential ids; comm
   assert.equal(bound.nodes.find((n) => n.name === "Load sources").credentials.postgres.id, "pg1");
   assert.equal(bound.nodes.find((n) => n.name === "Resolve with Gemini").credentials.httpHeaderAuth.id, "gm1");
 });
+
+test("workflow stays reachable over n8n's MCP after a CLI re-import", () => {
+  assert.equal(workflowObject().settings.availableInMCP, true);
+});

@@ -1081,6 +1081,7 @@
   "settings": {
     "executionOrder": "v1",
     "timezone": "Asia/Kolkata",
-    "saveManualExecutions": true
+    "saveManualExecutions": true,
+    "availableInMCP": true
   }
 }

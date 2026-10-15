@@ -109,5 +109,5 @@ export function workflowA({ inline, ids = {} }) {
     outs[e.out].push({ node: e.to, type: "main", index: 0 });
   }
   return { ...(ids.workflow ? { id: ids.workflow } : {}), name: "A — Product Discovery (crawler)", nodes, connections,
-           settings: { executionOrder: "v1", timezone: "Asia/Kolkata", saveManualExecutions: true } };
+           settings: { executionOrder: "v1", timezone: "Asia/Kolkata", saveManualExecutions: true, availableInMCP: true } };
 }
