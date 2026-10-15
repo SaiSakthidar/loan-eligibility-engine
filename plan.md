@@ -246,6 +246,27 @@ Triggers: **Webhook** `POST /webhook/match` (responds 202 immediately) **or** an
 
 **Principle: n8n orchestrates, Postgres computes.** n8n only ever handles class-level items (around 216) and products. All per-user work is single SQL statements, which keeps a 2 GB EC2 instance safe at 100k+ users.
 
+> **Live results (Plan 3, 2026-10-15), RDS `db.t4g.micro`, 8 products, 109,028 users**
+>
+> | | Run 1: first match (all users) | Run 2: second batch, already matched |
+> |---|---|---|
+> | Users in scope | 109,028 | 99,027 |
+> | Equivalence classes | **289** | 289 |
+> | Naive pair checks (users × products) | **872,224** | 792,216 |
+> | Class × product pairs evaluated | **2,312** | 2,312 |
+> | Bitwise operations | **867** | 867 |
+> | LLM calls | **0** | 0 |
+> | Users rewritten | 109,028 | **0** |
+> | Matches written | 160,392 (89,971 users, 82.5%) | **0** |
+> | Stage time (ms) | assign 4,983 · eligibility 665 · rank 42 · compile 15 · **fan-out 24,398** | assign 2,609 · eligibility 231 · rank 63 · compile 22 · **fan-out 48** |
+>
+> - **The eligibility decision itself is nearly free** (under 0.7 s for 109k users). The time goes into *writing* 160k personalised match rows, each with its own EMI and loan estimate.
+> - **A re-run with nothing to change rewrites nothing** (fan-out 48 ms instead of 24 s). This is the per-user mask comparison working on real data.
+> - **A product change rewrites more than the users whose eligibility flipped:** classes whose offers re-rank rewrite too. In the unit test, 203 users lost eligibility and 431 users were rewritten. The accurate wording is "recomputes only the affected classes", not "only the flipped users".
+> - **Security path verified live:** a bad signature goes to "Ignored" and nothing runs; a valid signature for an unknown batch goes to "Skipped".
+> - **Webhook secret in RDS:** n8n 2.x blocks `$env` in Code nodes, so the HMAC secret is copied into `app_config` by the migrate Lambda (same trust boundary as the DB credentials).
+> - **Not built yet:** unlock paths (moved to Plan 4, next to the email that uses them) and the live demo of a `product_delta` run (covered by tests).
+
 ### Workflow C: User Notification
 Trigger: **Execute Workflow Trigger** `{run_id}`.
 1. **Fetch the data:** for each user with un-notified matches, a `json_agg` of their top-3 offers, their class's best unlock path, and the product notes.
@@ -400,7 +421,7 @@ This is the n8n **Error Workflow** set on A, B, C and S. It marks the related ba
 1. ✅ Architecture.
 2. ✅ Data model, updated for the consolidated picks.
 3. ✅ Ingestion flow and error handling.
-4. ⏳ The n8n workflows. **Workflow A is built and live (Plan 2).** B, C, S and E follow in Plans 3–5.
+4. ⏳ The n8n workflows. **A (crawler) and B (matcher) are built and live (Plans 2–3).** C, S and E follow in Plans 4–5.
 5. ⏳ Testing and the demo plan. **New, needs your review.**
 
 Next: once §5 and §10 are approved, write the step-by-step implementation plan.
