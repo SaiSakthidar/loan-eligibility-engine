@@ -100,11 +100,12 @@ EventBridge Scheduler ─▶ start/stop n8n EC2 (daily window)
 - `lenders`: `lender_id`, `canonical_name`, `type` ENUM(`bank`, `nbfc`), `aliases` TEXT[].
 - `crawl_sources`: `source_id`, `lender_id` (nullable), `kind` ENUM(`aggregator_rates`, `lender_eligibility`), `url`, `discovered_via` ENUM(`seed`, `sitemap`), `authority` SMALLINT (a lender's own page outranks an aggregator), `active`.
 - `crawl_pages`: `url` PK, `source_id`, `etag`, `last_modified`, `content_hash` (of the cleaned main content), `http_status`, `last_crawled_at`, `extraction_stats` JSONB.
-- `loan_products`: `product_id`, `lender_id`, `product_name`, **`bit_index`** SMALLINT UNIQUE (0–63), `rate_min`, `rate_max`, `fee_pct`, `fee_flat`, `max_amount`, `max_tenure_months`, `min_income`, `credit_range` INT4RANGE, `age_range` INT4RANGE, `max_age_at_maturity`, `allowed_employment` ENUM[], `criteria_confidence` ENUM(`stated`, `inferred`), `provenance` JSONB (per field: url, quote, fetched_at, authority), `notes` JSONB ("you'll also need" items), `content_hash`, `is_active`, `missed_crawls`, `last_seen_at`.
+- `loan_products`: one row per **(lender, product, employment segment)** variant: `product_id`, `lender_id`, `source_id`, `segment` (`salaried`|`self_employed`), `product_name`, **`bit_index`** SMALLINT UNIQUE (0–63, NULL when inactive), `min_income`, `credit_min`, `age_min`, `age_max`, `max_age_at_maturity`, `criteria_confidence` (`stated`|`inferred`), `provenance` JSONB (field → quotes, url, fetched_at), `notes` JSONB ("you'll also need"), `content_hash`, `is_active`, `missed_crawls`, `last_seen_at`. *(Refined in Plan 2: segments replace `allowed_employment`, and min/max columns replace range types. Rates moved to `lender_rates`.)*
+- `lender_rates`: `lender_id`, `source_id`, `rate_min`, `rate_max`, `fee_pct`, `fee_flat`, `fee_plus_gst`, `quote`, `fetched_at`. The view `effective_products` takes the rate from the highest-authority source.
 - `loan_product_versions`: `product_id`, `version`, `snapshot` JSONB, `changed_fields` TEXT[], `created_at`.
-- `criteria`: `criterion_id`, `product_id`, `text`, `text_hash`, `category` ENUM(`hard_rule`, `needs_unknown_data`, `noise`), `classified_by` ENUM(`regex`, `embedding`, `llm`), `confidence`, `quotes` JSONB.
-- `embedding_cache`: `text_hash` PK, `model`, `vector` REAL[].
-- `source_conflicts`: `product_id`, `field`, `values` JSONB, `resolved_value`, `rule`, `created_at`.
+- `criteria`: per-source audit of every classified sentence: `source_id`, `position`, `text`, `section`, `category` (`hard_rule`|`needs_unknown_data`|`noise`), `classified_by` (`regex`|`embedding`|`llm`), `rules` JSONB.
+- `source_conflicts`: `lender_id`, `field`, `values` JSONB, `resolved_value`, `rule`, `detected_at`.
+- *(Dropped: `embedding_cache`. Pages are re-analysed only when their content hash changes, so embeddings are rare and no cache is needed.)*
 
 **Matching (Workflow B)**
 - `mask_compilations`: `compilation_id`, `breakpoints` JSONB (for income, credit and age), `product_bits` JSONB, `created_at`.
