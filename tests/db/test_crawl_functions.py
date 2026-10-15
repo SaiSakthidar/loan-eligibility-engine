@@ -133,3 +133,24 @@ def test_effective_products_prefers_lender_rates_and_logs_conflict(seeded):
     assert seeded.execute("SELECT rate_min, rate_authority FROM effective_products").fetchone() == (Decimal("10.85"), 2)
     assert seeded.execute("SELECT field, resolved_value, rule FROM source_conflicts").fetchone() == (
         "rate_min", "10.85", "lender page (authority 2) beats aggregator (authority 1)")
+
+
+@pytest.mark.parametrize("outcome", ["unchanged", "not_modified"])
+def test_unchanged_page_keeps_its_products_seen(seeded, outcome):
+    # Live run #8: every page unchanged → all 8 products counted as missed (would deactivate after 3 quiet days).
+    sid = source_id(seeded, "hdfc")
+    pid = call(seeded, "upsert_product_variants", {"source_id": sid, "url": "u", "variants": [variant()], "criteria": []})["changed"][0]
+    start = seeded.execute("SELECT now() + interval '1 second'").fetchone()[0]
+    seeded.execute("SELECT pg_sleep(1.1)")
+    call(seeded, "record_fetch", {"source_id": sid, "http_status": 200, "outcome": outcome, "content_hash": None, "stats": {}})
+    assert call(seeded, "finish_crawl_run", {"run_started": start.isoformat()})["missed"] == []
+    assert pid  # product still active
+
+
+def test_failed_fetch_does_not_count_as_seen(seeded):
+    sid = source_id(seeded, "hdfc")
+    call(seeded, "upsert_product_variants", {"source_id": sid, "url": "u", "variants": [variant()], "criteria": []})
+    start = seeded.execute("SELECT now() + interval '1 second'").fetchone()[0]
+    seeded.execute("SELECT pg_sleep(1.1)")
+    call(seeded, "record_fetch", {"source_id": sid, "http_status": 503, "outcome": "error", "content_hash": None, "stats": {}})
+    assert len(call(seeded, "finish_crawl_run", {"run_started": start.isoformat()})["missed"]) == 1
