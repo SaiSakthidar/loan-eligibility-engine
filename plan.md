@@ -145,6 +145,28 @@ EventBridge Scheduler ─▶ start/stop n8n EC2 (daily window)
 ## 5. n8n Workflows
 
 ### Workflow A: Product Discovery (the crawler)
+
+> **Sources locked 2026-10-15 after live research** (robots.txt checked on the *final* URL; criteria quoted from the pages):
+>
+> | Source | Kind | Authority | Key facts |
+> |---|---|---|---|
+> | BankBazaar `personal-loan-interest-rate.html` | aggregator_rates | 1 | 13-lender rate and fee table (incl. HDFC, ICICI, Axis); parsed with no LLM |
+> | HDFC `hdfc.bank.in/personal-loan/eligibility-criteria` | lender_eligibility | 2 | CIBIL 720; age 21–60; ₹25,000; 2 years employed; **"self-employed individuals are not eligible"** |
+> | Aditya Birla Capital `.../personal-loan/eligibility-criteria` + `.../interest-rates` | lender_eligibility + lender_rates | 2 | CIBIL ~650+ / 700; age 21/23–60 (62); dedicated self-employed loan; rates "from 10.99%" (prose) |
+> | ICICI `icici.bank.in/.../eligibility` | lender_eligibility | 2 | CIBIL 700 preferred; age 18 (salaried) or 23 (self-employed) to 58; ₹30,000 |
+> | Axis `axis.bank.in/.../eligibility-documentations` | lender_eligibility | 2 | CIBIL 750; ₹15,000; age at maturity ≤ 60 |
+> | Poonawalla `.../eligibility-and-documents` + `.../interest-rates-and-charges` | lender_eligibility + lender_rates | 2 | CIBIL 700; age 21–60; ₹25,000; rate "9.99% p.a. onwards", fee "Up to 4% (plus taxes)" |
+>
+> The **core** sources are BankBazaar, HDFC and Aditya Birla (one aggregator, one bank, one NBFC). ICICI, Axis and Poonawalla are additional `crawl_sources` rows using the same generic extractor. **Rejected:** Kotak (robots.txt disallows the page after its move to `kotak.bank.in`), SMFG (disallowed), Bajaj and Tata Capital (no reachable eligibility page), IDFC and SBI (404s).
+>
+> **Design refinements from the research:**
+> - **Generic block extraction.** Drop `script`, `style`, `nav`, `header` and `footer`, then keep `p`, `li`, `td`, `th` and `h1`–`h4` blocks of 3 or more words. Per-site CSS selectors would be brittle, and menu text otherwise produces false "self-employed" hits.
+> - **No auto-following of redirects.** A 3xx response updates `crawl_sources.url` and is re-checked against robots.txt (banks are moving to `.bank.in`).
+> - **The classifier detects negation** (HDFC's explicit self-employed exclusion).
+> - **Products are split into per-employment segments** when criteria differ, for example ICICI-salaried (age 18+) and ICICI-self-employed (age 23+). Each segment gets its own bit.
+> - **Rates live in `lender_rates`.** A lender's own page (authority 2) overrides the aggregator (authority 1), and disagreements are logged.
+> - **Unstated employment means salaried-only, with `inferred` confidence** (the norm for bank personal loans), documented in the README.
+> - **Gemini:** `gemini-3.5-flash`, falling back to `gemini-3.5-flash-lite`. Retry on 503/429. Embeddings use `gemini-embedding-2`.
 Triggers: **Schedule** (daily, inside the EC2 window) and a **Manual** trigger.
 1. **Load sources:** read `crawl_sources` (seed: BankBazaar rates, plus the Kotak, HDFC, ICICI and Axis eligibility pages, plus **one NBFC** such as Tata Capital or Bajaj Finserv).
 2. **Discover pages (weekly):**
