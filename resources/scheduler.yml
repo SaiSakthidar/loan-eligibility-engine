@@ -1,0 +1,44 @@
+# Starts the n8n host in the morning and stops it at night to save about $0.50/day. Ships DISABLED:
+#   npx serverless deploy --param="schedulerState=ENABLED"
+Resources:
+  SchedulerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Statement:
+          - Effect: Allow
+            Principal: { Service: scheduler.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: { "aws:SourceAccount": !Ref "AWS::AccountId" }
+      Policies:
+        - PolicyName: start-stop-n8n-host
+          PolicyDocument:
+            Statement:
+              - Effect: Allow
+                Action: [ec2:StartInstances, ec2:StopInstances]
+                Resource: !Sub "arn:aws:ec2:${AWS::Region}:${AWS::AccountId}:instance/${N8nInstance}"
+  N8nStartSchedule:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Description: Start the n8n host each morning (IST)
+      State: ${self:custom.schedulerState}
+      ScheduleExpression: cron(0 8 * * ? *)
+      ScheduleExpressionTimezone: Asia/Kolkata
+      FlexibleTimeWindow: { Mode: "OFF" }
+      Target:
+        Arn: arn:aws:scheduler:::aws-sdk:ec2:startInstances
+        RoleArn: !GetAtt SchedulerRole.Arn
+        Input: !Sub '{"InstanceIds":["${N8nInstance}"]}'
+  N8nStopSchedule:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Description: Stop the n8n host each night (IST); Workflow S recovers anything that arrived meanwhile
+      State: ${self:custom.schedulerState}
+      ScheduleExpression: cron(0 23 * * ? *)
+      ScheduleExpressionTimezone: Asia/Kolkata
+      FlexibleTimeWindow: { Mode: "OFF" }
+      Target:
+        Arn: arn:aws:scheduler:::aws-sdk:ec2:stopInstances
+        RoleArn: !GetAtt SchedulerRole.Arn
+        Input: !Sub '{"InstanceIds":["${N8nInstance}"]}'

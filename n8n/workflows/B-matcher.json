@@ -138,7 +138,7 @@
       ],
       "parameters": {
         "mode": "runOnceForEachItem",
-        "jsCode": "return { json: { mode: 'product_delta', batch_id: null } };"
+        "jsCode": "// A sends nothing (product change); S sends { mode: 'user_delta', batch_id }\nreturn { json: { mode: $json.mode || 'product_delta', batch_id: $json.batch_id || null } };"
       }
     },
     {
@@ -366,6 +366,54 @@
         "options": {
           "waitForSubWorkflow": false
         }
+      }
+    },
+    {
+      "id": "note-cohorts-not-users",
+      "name": "Note: Cohorts, not users",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        -330
+      ],
+      "parameters": {
+        "content": "## Cohorts, not users\nUsers are grouped into equivalence classes by the product thresholds, so each class is matched once instead of once per user.",
+        "width": 420,
+        "height": 170,
+        "color": 4
+      }
+    },
+    {
+      "id": "note-bitmasks",
+      "name": "Note: Bitmasks",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1000,
+        -330
+      ],
+      "parameters": {
+        "content": "## Bitmasks\nOne bit per product variant. A class mask is the AND of its dimension masks, so matching is bit operations, not row-by-row checks. A brute-force reference proves the results are identical.",
+        "width": 520,
+        "height": 170,
+        "color": 4
+      }
+    },
+    {
+      "id": "note-per-user-diff-only-changed-users-are-rewritten",
+      "name": "Note: Per-user diff: only changed users are rewritten",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2200,
+        -330
+      ],
+      "parameters": {
+        "content": "## Per-user diff: only changed users are rewritten\nA user is written only when their mask differs from last time. Match runs record how much work was avoided.",
+        "width": 460,
+        "height": 170,
+        "color": 4
       }
     }
   ],

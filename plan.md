@@ -308,6 +308,13 @@ Triggers: the **n8n Trigger** "Instance started", plus a 15-minute **Schedule** 
 ### Workflow E: Error Handler
 This is the n8n **Error Workflow** set on A, B, C and S. It marks the related batch `failed` with the workflow, node and message, then sends an alert email to you through SES.
 
+> **Live results (Plan 5, 2026-10-17)**
+> - **Deployed:** the stack update (EventBridge Scheduler start/stop, `DISABLED` by default), migration 013, the status Lambda and the UI. All five workflows (C, B, A, S, E) were imported and published; sub-workflow and error-workflow links were set with the n8n tools after import, because n8n's UI import assigns new workflow ids.
+> - **S proven:** one batch was made to look un-webhooked (`webhook_sent_at = NULL`, `ingested`, 10 minutes old). S found it, B ran as a `user_delta` run for just that batch (1 user in scope, 289 classes, 0 users changed, 0 LLM calls), C found no new recipients and sent no email, and the batch returned to `notified`.
+> - **E proven:** a deliberately failing production run of the scratch workflow triggered E automatically. E wrote `workflow_errors` row 1 (workflow, node, message only) and sent one SES alert.
+> - **UI:** `GET /status/{batch}` now returns the Matching funnel (for the large batch: 872,224 naive pairs, 2,312 class pairs, 160,392 matches, 0 LLM calls) and the Notified counts.
+> - **Found live:** UI import never keeps ids; the error workflow must be published before other workflows can name it; manual runs cannot fire an Error Trigger, and error workflows fire only for production executions.
+
 ## 6. The Treasure Hunt, in One Paragraph (for the README and the video)
 *Naively, matching means users × products checks, plus an LLM call per pair: 1M calls for 100k users and 10 products. We avoid all of it:*
 1. **We compile the products, not the users.** Eligibility text is turned into typed rules once, at crawl time. LLM work grows with the number of distinct criterion sentences (about 50), using a regex → embeddings → LLM ladder. Matching itself makes **zero LLM calls**.
@@ -434,7 +441,7 @@ This is the n8n **Error Workflow** set on A, B, C and S. It marks the related ba
 1. ✅ Architecture.
 2. ✅ Data model, updated for the consolidated picks.
 3. ✅ Ingestion flow and error handling.
-4. ⏳ The n8n workflows. **A (crawler), B (matcher) and C (notifier) are built and live (Plans 2–4).** S and E follow in Plan 5.
+4. ⏳ The n8n workflows. **A (crawler), B (matcher), C (notifier), S (sweep) and E (error handler) are built and live (Plans 2–5).**
 5. ⏳ Testing and the demo plan. **New, needs your review.**
 
 Next: once §5 and §10 are approved, write the step-by-step implementation plan.

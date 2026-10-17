@@ -1,0 +1,205 @@
+{
+  "name": "S — Startup Sweep",
+  "nodes": [
+    {
+      "id": "instance-started",
+      "name": "Instance started",
+      "type": "n8n-nodes-base.n8nTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "events": [
+          "init"
+        ]
+      }
+    },
+    {
+      "id": "every-15-minutes",
+      "name": "Every 15 minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        190
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 15
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "run-now",
+      "name": "Run now",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        380
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "find-stuck-batches",
+      "name": "Find stuck batches",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        260,
+        190
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT sweep_candidates($1::jsonb) AS s",
+        "options": {
+          "queryReplacement": "={{ JSON.stringify({}) }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "",
+          "name": "RDS loans"
+        }
+      }
+    },
+    {
+      "id": "one-item-per-batch",
+      "name": "One item per batch",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        520,
+        190
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const batches = ($input.all()[0]?.json?.s?.batches) || [];\n// zero batches → zero items → the run simply ends\nreturn batches.map((b) => ({ json: { mode: 'user_delta', batch_id: b } }));"
+      }
+    },
+    {
+      "id": "run-workflow-b-one-batch-",
+      "name": "Run Workflow B (one batch)",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        780,
+        190
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": ""
+        },
+        "mode": "each",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      }
+    },
+    {
+      "id": "note-why-a-sweep",
+      "name": "Note: Why a sweep",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        -330
+      ],
+      "parameters": {
+        "content": "## Why a sweep\nIf the ingest Lambda's webhook was missed (n8n was stopped, a timeout), the batch would sit unmatched forever. This workflow finds those batches and re-runs matching.",
+        "width": 460,
+        "height": 170,
+        "color": 4
+      }
+    },
+    {
+      "id": "note-three-triggers",
+      "name": "Note: Three triggers",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        700,
+        -330
+      ],
+      "parameters": {
+        "content": "## Three triggers\nOn instance start, every 15 minutes, or by hand. A 2-minute grace period stops it racing the normal webhook.",
+        "width": 460,
+        "height": 170,
+        "color": 4
+      }
+    }
+  ],
+  "connections": {
+    "Instance started": {
+      "main": [
+        [
+          {
+            "node": "Find stuck batches",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Every 15 minutes": {
+      "main": [
+        [
+          {
+            "node": "Find stuck batches",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run now": {
+      "main": [
+        [
+          {
+            "node": "Find stuck batches",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find stuck batches": {
+      "main": [
+        [
+          {
+            "node": "One item per batch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per batch": {
+      "main": [
+        [
+          {
+            "node": "Run Workflow B (one batch)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata",
+    "saveManualExecutions": true,
+    "availableInMCP": true
+  }
+}

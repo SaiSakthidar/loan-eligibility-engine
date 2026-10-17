@@ -17,7 +17,7 @@ test("graph: connections resolve, no orphans, one webhook /match", () => {
     assert.ok(names.has(from), from);
     for (const b of outs.main) for (const c of b) { assert.ok(names.has(c.node), c.node); targets.add(c.node); }
   }
-  assert.deepEqual(wf.nodes.filter((n) => !targets.has(n.name) && !/Trigger|webhook/i.test(n.type)).map((n) => n.name), []);
+  assert.deepEqual(wf.nodes.filter((n) => !targets.has(n.name) && !/Trigger|webhook/i.test(n.type) && n.type !== "n8n-nodes-base.stickyNote").map((n) => n.name), []);
   const hooks = wf.nodes.filter((n) => n.type === "n8n-nodes-base.webhook");
   assert.equal(hooks.length, 1);
   assert.equal(hooks[0].parameters.path, "match");

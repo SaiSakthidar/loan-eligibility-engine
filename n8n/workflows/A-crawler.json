@@ -736,6 +736,54 @@
           "waitForSubWorkflow": false
         }
       }
+    },
+    {
+      "id": "note-1-politeness",
+      "name": "Note: 1 · Politeness",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        -330
+      ],
+      "parameters": {
+        "content": "## 1 · Politeness\nEach source is fetched at most once per run, robots.txt is checked first, and unchanged pages (same content hash) are skipped.",
+        "width": 420,
+        "height": 170,
+        "color": 4
+      }
+    },
+    {
+      "id": "note-2-the-ladder-regex-embeddings-gemini",
+      "name": "Note: 2 · The ladder: regex → embeddings → Gemini",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1100,
+        -330
+      ],
+      "parameters": {
+        "content": "## 2 · The ladder: regex → embeddings → Gemini\nCheap, deterministic extraction first. Embeddings classify sections by meaning. Gemini runs only when needed, and every value it returns is verified against the page text.",
+        "width": 520,
+        "height": 170,
+        "color": 4
+      }
+    },
+    {
+      "id": "note-3-hand-off",
+      "name": "Note: 3 · Hand-off",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2300,
+        -330
+      ],
+      "parameters": {
+        "content": "## 3 · Hand-off\nOnly a product change starts Workflow B. Pages that did not change cost nothing downstream.",
+        "width": 360,
+        "height": 130,
+        "color": 4
+      }
     }
   ],
   "connections": {

@@ -6,6 +6,7 @@ plugins:
 
 custom:
   dbUser: loan_admin
+  schedulerState: ${param:schedulerState, 'DISABLED'}   # EC2 start/stop schedule; ENABLED via --param
   pythonRequirements:
     slim: true
     # Cross-install arm64 wheels from an x86_64 host without Docker.
@@ -105,6 +106,7 @@ resources:
   - ${file(resources/sqs.yml)}
   - ${file(resources/ec2-n8n.yml)}
   - ${file(resources/alarms.yml)}
+  - ${file(resources/scheduler.yml)}
   - ${file(resources/outputs.yml)}
   - extensions:
       HttpApi:

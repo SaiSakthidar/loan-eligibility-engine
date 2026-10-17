@@ -211,6 +211,54 @@
         }
       },
       "executeOnce": true
+    },
+    {
+      "id": "note-representative-sample",
+      "name": "Note: Representative sample",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        -330
+      ],
+      "parameters": {
+        "content": "## Representative sample\nFive users, one per email variant, instead of mailing everyone. Everyone else is marked dry-run.",
+        "width": 420,
+        "height": 170,
+        "color": 4
+      }
+    },
+    {
+      "id": "note-ses-sandbox-1-email-per-second",
+      "name": "Note: SES sandbox: 1 email per second",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1000,
+        -330
+      ],
+      "parameters": {
+        "content": "## SES sandbox: 1 email per second\nOnly verified inboxes can receive mail. The wait node keeps the send rate under the sandbox limit.",
+        "width": 460,
+        "height": 170,
+        "color": 4
+      }
+    },
+    {
+      "id": "note-idempotent",
+      "name": "Note: Idempotent",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2000,
+        -330
+      ],
+      "parameters": {
+        "content": "## Idempotent\nFinish completes the batch once. A re-run does not email anyone twice.",
+        "width": 360,
+        "height": 130,
+        "color": 4
+      }
     }
   ],
   "connections": {

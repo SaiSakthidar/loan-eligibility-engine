@@ -20,7 +20,7 @@ test("workflow graph: every connection targets an existing node; only triggers l
     assert.ok(names.has(from), `unknown source ${from}`);
     for (const branch of outs.main) for (const c of branch) { assert.ok(names.has(c.node), `unknown target ${c.node}`); targets.add(c.node); }
   }
-  const orphans = wf.nodes.filter((n) => !targets.has(n.name) && !/Trigger/.test(n.type)).map((n) => n.name);
+  const orphans = wf.nodes.filter((n) => !targets.has(n.name) && !/Trigger/.test(n.type) && n.type !== "n8n-nodes-base.stickyNote").map((n) => n.name);
   assert.deepEqual(orphans, []);
 });
 
@@ -91,4 +91,17 @@ test("run finalisation executes once per run, not once per source (Review Focus 
   // and a single bad day would add 10 missed crawls (deactivating after one run instead of three).
   const finish = workflowObject().nodes.find((n) => n.name === "Finish run");
   assert.equal(finish.executeOnce, true);
+});
+
+import { workflowBObject, workflowCObject, workflowEObject, workflowSObject } from "../../scripts/build_workflows.mjs";
+
+test("every workflow carries explanatory sticky notes that stay out of the graph", () => {
+  const all = { A: workflowObject(), B: workflowBObject(), C: workflowCObject(), S: workflowSObject(), E: workflowEObject() };
+  for (const [key, wf] of Object.entries(all)) {
+    const notes = wf.nodes.filter((n) => n.type === "n8n-nodes-base.stickyNote");
+    assert.ok(notes.length >= 2, `${key} needs at least two notes`);
+    assert.ok(notes.every((n) => n.parameters.content.length > 20 && n.parameters.width >= 300 && n.parameters.height >= 80), key);
+    assert.ok(notes.every((n) => !(n.name in wf.connections)), `${key}: a note was wired into the graph`);
+    assert.equal(new Set(wf.nodes.map((n) => n.name)).size, wf.nodes.length, `${key}: duplicate node names`);
+  }
 });

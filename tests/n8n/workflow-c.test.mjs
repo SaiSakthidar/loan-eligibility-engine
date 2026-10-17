@@ -16,7 +16,7 @@ test("graph integrity and politeness", () => {
     assert.ok(names.has(from), from);
     for (const b of outs.main) for (const c of b) { assert.ok(names.has(c.node), c.node); targets.add(c.node); }
   }
-  assert.deepEqual(wf.nodes.filter((n) => !targets.has(n.name) && !/Trigger/i.test(n.type)).map((n) => n.name), []);
+  assert.deepEqual(wf.nodes.filter((n) => !targets.has(n.name) && !/Trigger/i.test(n.type) && n.type !== "n8n-nodes-base.stickyNote").map((n) => n.name), []);
   const wait = wf.nodes.find((n) => n.type === "n8n-nodes-base.wait");
   assert.equal(wait.parameters.amount, 1);                                        // SES sandbox: 1 email per second
   const ses = wf.nodes.find((n) => n.type === "n8n-nodes-base.awsSes");

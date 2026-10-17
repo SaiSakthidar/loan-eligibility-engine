@@ -35,6 +35,19 @@ function render(batch) {
   $("rejections").replaceChildren(
     ...(batch.top_rejections || []).map((r) => el("li", `${r.count} × ${r.reason}`)));
   $("error").textContent = batch.error || "";
+
+  const fmt = (n) => Number(n).toLocaleString("en-IN");
+  const m = batch.matching;
+  const lines = m ? [["Equivalence classes", fmt(m.classes)], ["Pair checks", `${fmt(m.naive_pairs)} → ${fmt(m.class_pairs)} (${fmt(m.mask_ops)} bitwise ops)`],
+    ["Users rewritten", fmt(m.users_changed)], ["Matches written", fmt(m.matches_written)], ["LLM calls", fmt(m.llm_calls)],
+    ["Time", `${(Number(m.ms) / 1000).toFixed(1)} s`]] : [["Matching", "Not matched yet"]];
+  $("matching").replaceChildren(...lines.map(([k, v]) => {
+    const tr = document.createElement("tr");
+    tr.append(el("td", k), el("td", String(v)));
+    return tr;
+  }));
+  const n = batch.notified;
+  $("notified").textContent = n ? `${fmt(n.emailed_users)} emailed, ${fmt(n.dry_run_matches)} dry-run matches` : "";
 }
 
 async function poll(batchId) {

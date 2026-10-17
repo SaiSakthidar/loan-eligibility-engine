@@ -1,4 +1,5 @@
 // Workflow C — Notifications. SQL picks the sample; JS renders; SES sends; SQL records.
+import { note } from "./notes.mjs";
 const LIBS = ["email"];
 let PG = { postgres: { id: "", name: "RDS loans" } };
 let AWS = { aws: { id: "", name: "AWS SES" } };
@@ -44,6 +45,9 @@ return recipients.map((r, i) => {
     node("Wait 1 s (SES limit)", "n8n-nodes-base.wait", 1.1, { resume: "timeInterval", amount: 1, unit: "seconds" }),
     pg("Record sent", "record_notification", "r", "{ user_id: $('Each email').item.json.user_id, message_id: $('Send email (SES)').item.json.MessageId }"),
     { ...pg("Finish", "complete_notifications", "c", "{}"), executeOnce: true },   // the loop's done output carries every item
+    note("Representative sample", "Five users, one per email variant, instead of mailing everyone. Everyone else is marked dry-run.", -40, -330),
+    note("SES sandbox: 1 email per second", "Only verified inboxes can receive mail. The wait node keeps the send rate under the sandbox limit.", 1000, -330, 460),
+    note("Idempotent", "Finish completes the batch once. A re-run does not email anyone twice.", 2000, -330, 360, 130),
   ];
   const edges = [
     ["Called by Workflow B", "Settings"], ["Run now", "Settings"], ["Settings", "Pick recipients"], ["Pick recipients", "Build emails"],
@@ -58,5 +62,6 @@ return recipients.map((r, i) => {
     outs[out].push({ node: t, type: "main", index: 0 });
   }
   return { ...(ids.workflowC ? { id: ids.workflowC } : {}), name: "C — User Notification (SES)", nodes, connections,
-           settings: { executionOrder: "v1", timezone: "Asia/Kolkata", saveManualExecutions: true, availableInMCP: true } };
+           settings: { executionOrder: "v1", timezone: "Asia/Kolkata", saveManualExecutions: true, availableInMCP: true,
+                       ...(ids.workflowE ? { errorWorkflow: ids.workflowE } : {}) } };
 }

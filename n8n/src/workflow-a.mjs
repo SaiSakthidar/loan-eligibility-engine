@@ -1,4 +1,5 @@
 // Workflow A — Product Discovery. Node graph only; all logic is in n8n/lib (inlined at build time).
+import { note } from "./notes.mjs";
 const LIBS = ["html", "fetch", "rates", "criteria", "compile", "semantic", "gemini", "pipeline"];
 // Credentials are referenced by name; deploy builds may also bind instance-specific ids (never committed).
 let PG = { postgres: { id: "", name: "RDS loans" } };
@@ -86,6 +87,9 @@ export function workflowA({ inline, ids = {} }) {
     node("Run Workflow B (product delta)", "n8n-nodes-base.executeWorkflow", 1.2, {
       source: "database", workflowId: { __rl: true, mode: "id", value: ids.workflowB || "" },
       options: { waitForSubWorkflow: false } }),
+    note("1 · Politeness", "Each source is fetched at most once per run, robots.txt is checked first, and unchanged pages (same content hash) are skipped.", -40, -330),
+    note("2 · The ladder: regex → embeddings → Gemini", "Cheap, deterministic extraction first. Embeddings classify sections by meaning. Gemini runs only when needed, and every value it returns is verified against the page text.", 1100, -330, 520),
+    note("3 · Hand-off", "Only a product change starts Workflow B. Pages that did not change cost nothing downstream.", 2300, -330, 360, 130),
   ];
   const link = (from, to, out = 0) => ({ from, to, out });
   const edges = [
@@ -112,5 +116,6 @@ export function workflowA({ inline, ids = {} }) {
     outs[e.out].push({ node: e.to, type: "main", index: 0 });
   }
   return { ...(ids.workflow ? { id: ids.workflow } : {}), name: "A — Product Discovery (crawler)", nodes, connections,
-           settings: { executionOrder: "v1", timezone: "Asia/Kolkata", saveManualExecutions: true, availableInMCP: true } };
+           settings: { executionOrder: "v1", timezone: "Asia/Kolkata", saveManualExecutions: true, availableInMCP: true,
+                       ...(ids.workflowE ? { errorWorkflow: ids.workflowE } : {}) } };
 }

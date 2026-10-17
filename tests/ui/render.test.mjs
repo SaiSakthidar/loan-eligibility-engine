@@ -44,3 +44,23 @@ test("pipeline states mark done, current and failed", () => {
   const cls = elements.states.children.map((li) => `${li.textContent}:${li.className}`);
   assert.deepEqual(cls.slice(0, 4), ["pending:done", "processing:done", "ingested:current", "matching:"]);
 });
+
+test("the matching panel shows the funnel with Indian grouping, and says so when matching has not run", () => {
+  const { render, elements } = loadApp();
+  render({ status: "matched", top_rejections: [], notified: { emailed_users: 5, dry_run_matches: 160381 },
+           matching: { classes: 289, products: 8, naive_pairs: 872224, class_pairs: 2312, mask_ops: 867, users_in_scope: 109028,
+                       users_changed: 109028, matches_written: 160392, llm_calls: 0, ms: 30123 } });
+  const text = allText(elements.matching);
+  for (const needle of ["289", "8,72,224", "2,312", "867", "1,60,392", "0", "30.1 s"]) assert.ok(text.includes(needle), `missing ${needle}`);
+  assert.match(allText(elements.notified), /5 emailed/);
+  render({ status: "ingested", top_rejections: [], matching: null, notified: { emailed_users: 0, dry_run_matches: 0 } });
+  assert.match(allText(elements.matching), /Not matched yet/);
+});
+
+test("server-supplied numbers cannot inject markup into the matching panel", () => {
+  const { render, elements } = loadApp();
+  render({ status: "matched", top_rejections: [], notified: null,
+           matching: { classes: "<img src=x onerror=1>", products: 1, naive_pairs: 1, class_pairs: 1, mask_ops: 1, users_in_scope: 1,
+                       users_changed: 1, matches_written: 1, llm_calls: 0, ms: 1 } });
+  assert.ok(!allMarkup(elements.matching).includes("<img"));
+});

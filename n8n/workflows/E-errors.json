@@ -1,0 +1,154 @@
+{
+  "name": "E — Error Handler",
+  "nodes": [
+    {
+      "id": "error-trigger",
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "describe-failure",
+      "name": "Describe failure",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        260,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Only workflow, node and a truncated message: never the stack, never row data.\nconst wf = ($json.workflow && $json.workflow.name) || 'unknown workflow';\nconst ex = $json.execution || {};\nconst node = ex.lastNodeExecuted || 'unknown node';\nconst message = String((ex.error && ex.error.message) || 'no message').slice(0, 500);\nconst subject = `[Loan engine] ${wf} failed at \"${node}\"`;\nconst text = `Workflow: ${wf}\\nNode: ${node}\\nExecution: ${ex.id || 'n/a'}\\nError: ${message}`;\nreturn { json: { workflow: wf, execution_id: String(ex.id || ''), node, message, subject, text } };"
+      }
+    },
+    {
+      "id": "log-failure",
+      "name": "Log failure",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        520,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT record_workflow_error($1::jsonb) AS r",
+        "options": {
+          "queryReplacement": "={{ JSON.stringify({ workflow: $json.workflow, execution_id: $json.execution_id, node: $json.node, message: $json.message }) }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "",
+          "name": "RDS loans"
+        }
+      }
+    },
+    {
+      "id": "send-alert-ses-",
+      "name": "Send alert (SES)",
+      "type": "n8n-nodes-base.awsSes",
+      "typeVersion": 1,
+      "position": [
+        780,
+        0
+      ],
+      "parameters": {
+        "resource": "email",
+        "operation": "send",
+        "fromEmail": "sender@example.com",
+        "toAddresses": [
+          "inbox@example.com"
+        ],
+        "subject": "={{ $('Describe failure').item.json.subject }}",
+        "body": "={{ $('Describe failure').item.json.text }}",
+        "isBodyHtml": false,
+        "additionalFields": {}
+      },
+      "credentials": {
+        "aws": {
+          "id": "",
+          "name": "AWS SES"
+        }
+      }
+    },
+    {
+      "id": "note-failure-alerts",
+      "name": "Note: Failure alerts",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        -330
+      ],
+      "parameters": {
+        "content": "## Failure alerts\nSet as the error workflow of A, B, C and S. It records the failure and sends one alert.",
+        "width": 460,
+        "height": 170,
+        "color": 4
+      }
+    },
+    {
+      "id": "note-privacy",
+      "name": "Note: Privacy",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        700,
+        -330
+      ],
+      "parameters": {
+        "content": "## Privacy\nThe alert holds the workflow name, node and a message cut to 500 characters. No row data, no secrets, no stack trace.",
+        "width": 460,
+        "height": 170,
+        "color": 4
+      }
+    }
+  ],
+  "connections": {
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Describe failure",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Describe failure": {
+      "main": [
+        [
+          {
+            "node": "Log failure",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log failure": {
+      "main": [
+        [
+          {
+            "node": "Send alert (SES)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata",
+    "saveManualExecutions": true,
+    "availableInMCP": true
+  }
+}

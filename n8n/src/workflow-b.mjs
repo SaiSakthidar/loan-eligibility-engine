@@ -1,4 +1,5 @@
 // Workflow B — User–Loan Matching. n8n orchestrates; Postgres computes (see db/migrations/010_matching_functions.sql).
+import { note } from "./notes.mjs";
 let PG = { postgres: { id: "", name: "RDS loans" } };
 const GRID = { x: 250, y: 190 };
 const LAYOUT = {
@@ -40,7 +41,7 @@ export function workflowB({ ids = {} } = {}) {
     iff("Signature ok?", "$json.v.ok === true"),
     node("Ignored (bad signature)", "n8n-nodes-base.noOp", 1, {}),
     code("Input from webhook", "const p = $('Read signed request').item.json.payload || {};\nreturn { json: { mode: p.mode || 'user_delta', batch_id: p.batch_id || null } };"),
-    code("Input from Workflow A", "return { json: { mode: 'product_delta', batch_id: null } };"),
+    code("Input from Workflow A", "// A sends nothing (product change); S sends { mode: 'user_delta', batch_id }\nreturn { json: { mode: $json.mode || 'product_delta', batch_id: $json.batch_id || null } };"),
     pg("Start run", "start_match_run", "r", "{ mode: $json.mode, batch_id: $json.batch_id }"),
     iff("Run started?", "$json.r.run_id !== null"),
     node("Skipped (nothing to do)", "n8n-nodes-base.noOp", 1, {}),
@@ -53,6 +54,9 @@ export function workflowB({ ids = {} } = {}) {
     node("Run Workflow C (notify)", "n8n-nodes-base.executeWorkflow", 1.2, {
       source: "database", workflowId: { __rl: true, mode: "id", value: ids.workflowC || "" },
       options: { waitForSubWorkflow: false } }),
+    note("Cohorts, not users", "Users are grouped into equivalence classes by the product thresholds, so each class is matched once instead of once per user.", -40, -330),
+    note("Bitmasks", "One bit per product variant. A class mask is the AND of its dimension masks, so matching is bit operations, not row-by-row checks. A brute-force reference proves the results are identical.", 1000, -330, 520),
+    note("Per-user diff: only changed users are rewritten", "A user is written only when their mask differs from last time. Match runs record how much work was avoided.", 2200, -330, 460),
   ];
   const edges = [
     ["Webhook /match", "Read signed request"], ["Read signed request", "Verify signature"], ["Verify signature", "Signature ok?"],
@@ -69,5 +73,6 @@ export function workflowB({ ids = {} } = {}) {
     outs[out].push({ node: to, type: "main", index: 0 });
   }
   return { ...(ids.workflowB ? { id: ids.workflowB } : {}), name: "B — User–Loan Matching (bitmask cohorts)", nodes, connections,
-           settings: { executionOrder: "v1", timezone: "Asia/Kolkata", saveManualExecutions: true, availableInMCP: true } };
+           settings: { executionOrder: "v1", timezone: "Asia/Kolkata", saveManualExecutions: true, availableInMCP: true,
+                       ...(ids.workflowE ? { errorWorkflow: ids.workflowE } : {}) } };
 }
