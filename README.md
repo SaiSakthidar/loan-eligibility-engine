@@ -4,7 +4,8 @@ This system takes a CSV of users and works out which personal loans each of them
 
 We made one decision early that shapes everything else. The expensive reading and interpretation happens once per lender page, and matching users afterwards is plain arithmetic in the database.
 
-It runs in AWS ap-southeast-2 and is deployed only with the Serverless Framework v4. n8n 2.x runs five workflows (A, B, C, S and E) in docker-compose on an EC2 instance, and the data lives in RDS Postgres 16, where matching is set-based SQL with bitmasks. In the largest live run it matched 109,028 users against 8 products and wrote 160,392 matches, with 0 LLM calls during matching.
+It runs in AWS ap-southeast-2 and is deployed only with the Serverless Framework v4. n8n 2.x runs five workflows (A, B, C, S and E) in docker-compose on an EC2 instance, and the data lives in RDS Postgres 16, where matching is set-based SQL with bitmasks.
+<img width="1920" height="1038" alt="image" src="https://github.com/user-attachments/assets/7e9f2fe8-20e5-4904-8a9f-b50d3da1f87c" />
 
 ## Our approach
 
