@@ -226,11 +226,3 @@ The three-day assignment window costs roughly $4 to $5. Stop RDS and EC2 when th
 
 ### Limits and future work
 Only a handful of lenders are crawled, and the rates are estimates, not offers. The email sample is five users by design. Next steps we would take: authentication on the UI, per-function IAM roles, a plain-text email part, a verified sending domain with DKIM, and tracking true APR across lenders over time.
-
-## 5. Demo script (about 8 minutes)
-1. Architecture (1 min): walk through the diagram above.
-2. Upload (1 min): run `make demo-csv`, upload the file in the UI and watch the batch status change.
-3. Workflow A (2 min): show the ladder on the canvas, a run where unchanged pages are skipped, and a Gemini fallback.
-4. Workflow B (2 min): show the `match_runs` numbers, with 289 classes instead of 872,224 pair checks, 0 LLM calls, and a rerun that rewrites nothing.
-5. Workflow C (1 min): open the five different emails in the inbox, then the funnel panel in the UI.
-6. Resilience (1 min): show workflow S catching a missed webhook and workflow E sending an alert, then the cost table and the privacy choices.
