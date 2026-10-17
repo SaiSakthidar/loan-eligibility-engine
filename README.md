@@ -1,11 +1,53 @@
 # Loan Eligibility Engine
 
-Upload a CSV of users, crawl Indian personal-loan products, match every user to the products they qualify for, and email them. Built for the ClickPe engineering-intern assignment.
+This is a small system that answers one question for a lot of people at once: *which personal loans could each of these users realistically get?*
+
+You upload a CSV of users. The system reads what Indian lenders actually publish on their websites, works out which loans each user qualifies for, and emails a representative sample of them their best options. It was built for the ClickPe engineering-intern assignment, and it runs for real on AWS.
+
+The most important thing to know about it is a decision we made early: **we do the hard, expensive thinking once, on the lender side, and then matching users is just fast arithmetic.** The next section explains why.
 
 - **Cloud:** AWS (ap-southeast-2), deployed only with the Serverless Framework v4.
 - **Automation:** n8n 2.x in docker-compose on EC2, five workflows (A, B, C, S, E).
 - **Data:** RDS Postgres 16. Matching runs as set-based SQL with bitmasks and uses no LLM.
 - **Scale seen live:** 109,028 users, 8 products, 160,392 matches, 0 LLM calls during matching.
+
+## Our approach in plain words
+
+### The tempting design, and why we did not build it
+The obvious way to build this is to put an LLM in the matching step. For every user, show the model their income, credit score and age, show it a lender's rules, and ask "does this person qualify?" It sounds smart and it needs no real engineering. It also falls apart quickly:
+
+- **It does not scale.** With 109,028 users and 8 products that is 872,224 questions. Even at one second per call (a generous guess, before rate limits), that is about 10 days of waiting.
+- **It is expensive and fragile.** Every call costs money and can time out or hit a quota, and a batch could fail halfway through.
+- **It is not repeatable.** The same user could get a different answer tomorrow. For something that is supposed to be an eligibility decision, that is not acceptable.
+- **It spends effort in the wrong place.** The lender's rules barely change from one user to the next, and there are only a handful of lenders. The user list is the huge, repetitive part.
+
+### What we did instead: read the lenders once, then do arithmetic
+We flipped it around. The slow, fuzzy, intelligent work happens **once per lender page**, in the crawler (workflow A). Its output is a clean, typed rule such as "minimum income 25,000, minimum credit score 700, age 21 to 60". After that, matching (workflow B) is plain SQL and bit operations. There is no AI call anywhere in matching.
+
+So the intelligence is spent where there are *few* things (lender pages), and the cheap, exact, repeatable maths is spent where there are *many* things (users).
+
+### How the crawler reads a page without wasting effort
+Lender pages are messy: tables, marketing text, rates quoted in different formats, and sometimes two pages that disagree. Reading them reliably is a ladder, where each step is more capable and more expensive, and we only climb when the cheaper step could not decide:
+
+1. **Skip it if nothing changed.** Before anything else, we hash the page. If the content is the same as last time (or the server answers "not modified"), we stop. Nothing downstream runs. A full no-change crawl of 10 sources made **0 embedding calls, 0 Gemini calls and 0 writes**, and took 18 s instead of 81 s for a run that read everything.
+2. **Regex and table parsers (free and deterministic).** Most criteria are written in predictable ways, like "minimum net monthly income ₹25,000" or a rates table. Plain parsing handles these with no model at all.
+3. **Embeddings, to understand meaning (cheap).** Some sentences do not match any pattern we wrote, for example a requirement phrased in an unusual way. Instead of writing a pattern for every possible wording, we turn each leftover sentence into an embedding (a list of numbers that captures what it *means*) and compare it against a small set of example sentences for each kind of rule (income, credit score, age, employment and so on). The closest category wins. Think of it as "this sentence is about the same thing as these income rules", without needing the exact words. One batched call handles all the leftovers on a page.
+4. **Gemini, only to settle real disagreements (rare and checked).** If two sources contradict each other (for example an aggregator says one age limit and the lender says another), we ask Gemini to resolve it. We never trust its answer blindly. Every value it returns has to match a quote from the page, fall in a believable range and be one of the candidates we already found, otherwise it is thrown away. If the main model is rate-limited, a lighter fallback model answers, and in our live test all 4 conflicts were resolved and verified that way.
+5. **Trust the source that should know best.** A lender's own page outranks an aggregator's summary of it, and every stored value keeps its source quote, so any number can be traced back to where it came from.
+
+The result is that Gemini is the *last* resort, not the first, and we pay for it only when the page genuinely needs it.
+
+### Why this is more efficient
+| | LLM in the matching step | What we built |
+|---|---|---|
+| Where the AI runs | Once per user per product | Once per lender page, and only when the page changed |
+| LLM calls for 109,028 users | up to 872,224 | **0** |
+| Same input twice | May give different answers | Always the same answer |
+| Adding more users | Cost and time grow with every user | Almost free, because users share classes |
+| Product rules change | Re-ask everything | Only classes whose result changed are recomputed |
+| Explaining a decision | "The model said so" | A stored rule, with the quote it came from |
+
+This is also why the second half of the design works so well: because every product is now a clean set of numbers, we can group users who behave identically (workflow B's "equivalence classes") and match each group once. Section 3 shows the measured numbers.
 
 ## 1. Architecture
 
@@ -109,14 +151,14 @@ Workflow JSON is generated from tested code: `make workflows` rewrites `n8n/work
 ## 3. Design decisions
 
 ### The Optimization Treasure Hunt
-Naively, every user is checked against every product: users × products row checks, and an LLM call per borderline pair does not scale. Instead:
+Once products are clean typed rules, matching can be made very cheap. Naively, every user is checked against every product (users × products checks). Instead:
 
 1. **Compile criteria at crawl time.** Workflow A turns each page into typed criteria (income, CIBIL, age, employment, rate range, fees), once per product change.
 2. **Equivalence classes.** All thresholds any product uses become breakpoints. A user is reduced to four bucket ids plus employment, so many users share one *class*.
 3. **Bitmasks.** Each product variant is one bit. A class mask is the AND of four precomputed lookups, with no join.
 4. **Per-user diff.** The new mask is XOR-compared with the previous one, so unchanged users cost nothing.
 5. **Offers per class, numbers per user.** Ranking happens once per class; each user's own EMI, APR (with 18% GST on the fee) and maximum amount come from one `INSERT … SELECT`.
-6. **Zero LLM in matching.** LLMs are used only on the product side, where there are tens of pages, never on the user side.
+6. **Zero LLM in matching.** LLMs are used only on the product side, where there are a handful of lender pages, never on the user side. See "Our approach in plain words" above.
 
 Measured on RDS `db.t4g.micro`, 8 products:
 
