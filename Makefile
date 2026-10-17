@@ -54,8 +54,10 @@ n8n-push:
 	$(AWS) s3 cp n8n/docker-compose.yml s3://$(call output,ArtifactsBucketName)/n8n/docker-compose.yml
 
 ui-deploy:
-	printf 'window.API_BASE = "%s";\n' "$(call output,HttpApiUrl)" > ui/config.js
-	$(AWS) s3 sync ui/ s3://$(call output,UiBucketName)/ --delete
+	cd web && npm install --no-audit --no-fund && npm run build
+	printf 'window.API_BASE = "%s";\n' "$(call output,HttpApiUrl)" > web/dist/config.js
+	$(AWS) s3 sync web/dist/ s3://$(call output,UiBucketName)/ --delete
+	$(AWS) cloudfront create-invalidation --distribution-id $(call output,UiDistributionId) --paths "/*" >/dev/null
 
 n8n-tunnel:
 	$(AWS) ssm start-session --target $(call output,N8nInstanceId) \

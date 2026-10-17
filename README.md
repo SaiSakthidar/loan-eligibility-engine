@@ -59,7 +59,7 @@ db/migrations/               001–013, applied in order by the migrate Lambda
 n8n/docker-compose.yml       n8n on EC2
 n8n/lib/                     tested JS used inside Code nodes
 n8n/src/, n8n/workflows/     workflow generators and the generated JSON to import
-ui/                          static upload and status page
+web/                         React (Vite) upload and status page
 scripts/                     secrets bootstrap, workflow builder, synthetic data
 tests/                       pytest (Postgres 16) and node:test suites
 ```

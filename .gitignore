@@ -28,3 +28,7 @@ The Loan Eligibility Engine (Engineering Intern).pdf
 .DS_Store
 .idea/
 .vscode/
+
+# React UI build
+web/node_modules/
+web/dist/
