@@ -1,43 +1,36 @@
 # Loan Eligibility Engine
 
-This is a small system that answers one question for a lot of people at once: *which personal loans could each of these users realistically get?*
+This system takes a CSV of users and works out which personal loans each of them could realistically get. It reads what Indian lenders publish on their own websites, matches every user against those rules, and emails a representative sample of users their best options. It was built for the ClickPe engineering intern assignment and runs on AWS.
 
-You upload a CSV of users. The system reads what Indian lenders actually publish on their websites, works out which loans each user qualifies for, and emails a representative sample of them their best options. It was built for the ClickPe engineering-intern assignment, and it runs for real on AWS.
+We made one decision early that shapes everything else. The expensive reading and interpretation happens once per lender page, and matching users afterwards is plain arithmetic in the database.
 
-The most important thing to know about it is a decision we made early: **we do the hard, expensive thinking once, on the lender side, and then matching users is just fast arithmetic.** The next section explains why.
+It runs in AWS ap-southeast-2 and is deployed only with the Serverless Framework v4. n8n 2.x runs five workflows (A, B, C, S and E) in docker-compose on an EC2 instance, and the data lives in RDS Postgres 16, where matching is set-based SQL with bitmasks. In the largest live run it matched 109,028 users against 8 products and wrote 160,392 matches, with 0 LLM calls during matching.
 
-- **Cloud:** AWS (ap-southeast-2), deployed only with the Serverless Framework v4.
-- **Automation:** n8n 2.x in docker-compose on EC2, five workflows (A, B, C, S, E).
-- **Data:** RDS Postgres 16. Matching runs as set-based SQL with bitmasks and uses no LLM.
-- **Scale seen live:** 109,028 users, 8 products, 160,392 matches, 0 LLM calls during matching.
+## Our approach
 
-## Our approach in plain words
+### Why there is no LLM in the matching step
+The obvious design puts an LLM in matching: for every user, give the model their income, credit score and age along with a lender's rules, and ask whether they qualify. We considered it and decided against it for four reasons.
 
-### The tempting design, and why we did not build it
-The obvious way to build this is to put an LLM in the matching step. For every user, show the model their income, credit score and age, show it a lender's rules, and ask "does this person qualify?" It sounds smart and it needs no real engineering. It also falls apart quickly:
+1. It does not scale. With 109,028 users and 8 products that is 872,224 questions. At one second per call, which is optimistic before rate limits, that is about 10 days.
+2. Every call costs money and can time out or hit a quota, so a large batch could fail halfway through.
+3. The same user could get a different answer tomorrow, which is a poor property for an eligibility decision.
+4. The effort lands in the wrong place. A lender's rules are the same for every user, and there are only a handful of lenders. The user list is the large, repetitive part.
 
-- **It does not scale.** With 109,028 users and 8 products that is 872,224 questions. Even at one second per call (a generous guess, before rate limits), that is about 10 days of waiting.
-- **It is expensive and fragile.** Every call costs money and can time out or hit a quota, and a batch could fail halfway through.
-- **It is not repeatable.** The same user could get a different answer tomorrow. For something that is supposed to be an eligibility decision, that is not acceptable.
-- **It spends effort in the wrong place.** The lender's rules barely change from one user to the next, and there are only a handful of lenders. The user list is the huge, repetitive part.
+### Read each lender once, then do arithmetic
+So the interpretation happens once per lender page, in the crawler (workflow A). Its output is a typed rule such as "minimum income 25,000, minimum credit score 700, age 21 to 60". Matching (workflow B) then runs on those numbers with SQL and bit operations, and makes no AI calls. The model is used where there are few things to read (lender pages), and exact, repeatable maths is used where there are many (users).
 
-### What we did instead: read the lenders once, then do arithmetic
-We flipped it around. The slow, fuzzy, intelligent work happens **once per lender page**, in the crawler (workflow A). Its output is a clean, typed rule such as "minimum income 25,000, minimum credit score 700, age 21 to 60". After that, matching (workflow B) is plain SQL and bit operations. There is no AI call anywhere in matching.
+### How the crawler reads a page
+Lender pages mix tables, marketing copy and rates written in different formats, and two pages about the same product sometimes disagree. The crawler works through a ladder of steps, each more capable and more expensive than the last, and moves to the next step only when the cheaper one could not decide.
 
-So the intelligence is spent where there are *few* things (lender pages), and the cheap, exact, repeatable maths is spent where there are *many* things (users).
+1. If nothing changed, it stops. The crawler hashes each page, and if the content matches the last visit (or the server answers "not modified"), nothing downstream runs. A full crawl of 10 unchanged sources made 0 embedding calls, 0 Gemini calls and 0 writes, and took 18 s against 81 s for a run that read everything.
+2. Regex and table parsers handle most criteria, because lenders tend to write them in predictable ways, like "minimum net monthly income ₹25,000" or a rates table. This step uses no model and always gives the same result.
+3. Embeddings handle sentences that no pattern matched, such as a requirement worded in an unusual way. Each leftover sentence becomes an embedding, a list of numbers that represents its meaning, and is compared against a few example sentences for each kind of rule (income, credit score, age, employment and so on). The closest kind wins, so a sentence is recognised as an income rule even when it shares no words with our patterns. One batched call covers all the leftovers on a page.
+4. Gemini settles contradictions, for example when an aggregator gives one age limit and the lender's page gives another. Its answer is accepted only if every value matches a quote from the page, falls in a believable range and is one of the candidates already found. If the main model is rate limited, a lighter model answers instead. In our live test, the lighter model resolved all 4 conflicts on one lender's pages and every answer passed these checks.
+5. A lender's own page outranks an aggregator's summary of it. Every stored value keeps the quote it came from, so any number can be traced back to its source.
 
-### How the crawler reads a page without wasting effort
-Lender pages are messy: tables, marketing text, rates quoted in different formats, and sometimes two pages that disagree. Reading them reliably is a ladder, where each step is more capable and more expensive, and we only climb when the cheaper step could not decide:
+Gemini is therefore the last step, and it is paid for only when a page has a conflict the earlier steps could not settle.
 
-1. **Skip it if nothing changed.** Before anything else, we hash the page. If the content is the same as last time (or the server answers "not modified"), we stop. Nothing downstream runs. A full no-change crawl of 10 sources made **0 embedding calls, 0 Gemini calls and 0 writes**, and took 18 s instead of 81 s for a run that read everything.
-2. **Regex and table parsers (free and deterministic).** Most criteria are written in predictable ways, like "minimum net monthly income ₹25,000" or a rates table. Plain parsing handles these with no model at all.
-3. **Embeddings, to understand meaning (cheap).** Some sentences do not match any pattern we wrote, for example a requirement phrased in an unusual way. Instead of writing a pattern for every possible wording, we turn each leftover sentence into an embedding (a list of numbers that captures what it *means*) and compare it against a small set of example sentences for each kind of rule (income, credit score, age, employment and so on). The closest category wins. Think of it as "this sentence is about the same thing as these income rules", without needing the exact words. One batched call handles all the leftovers on a page.
-4. **Gemini, only to settle real disagreements (rare and checked).** If two sources contradict each other (for example an aggregator says one age limit and the lender says another), we ask Gemini to resolve it. We never trust its answer blindly. Every value it returns has to match a quote from the page, fall in a believable range and be one of the candidates we already found, otherwise it is thrown away. If the main model is rate-limited, a lighter fallback model answers, and in our live test all 4 conflicts were resolved and verified that way.
-5. **Trust the source that should know best.** A lender's own page outranks an aggregator's summary of it, and every stored value keeps its source quote, so any number can be traced back to where it came from.
-
-The result is that Gemini is the *last* resort, not the first, and we pay for it only when the page genuinely needs it.
-
-### Why this is more efficient
+### What this saves
 | | LLM in the matching step | What we built |
 |---|---|---|
 | Where the AI runs | Once per user per product | Once per lender page, and only when the page changed |
@@ -47,7 +40,7 @@ The result is that Gemini is the *last* resort, not the first, and we pay for it
 | Product rules change | Re-ask everything | Only classes whose result changed are recomputed |
 | Explaining a decision | "The model said so" | A stored rule, with the quote it came from |
 
-This is also why the second half of the design works so well: because every product is now a clean set of numbers, we can group users who behave identically (workflow B's "equivalence classes") and match each group once. Section 3 shows the measured numbers.
+Because every product ends up as a set of numbers, workflow B can also group users whose numbers fall in the same ranges into "equivalence classes" and match each class once. Section 3 has the measured results.
 
 ## 1. Architecture
 
@@ -78,17 +71,17 @@ flowchart TD
   SES --> Inbox(["Test inboxes"])
 ```
 
-The n8n side:
+The five n8n workflows:
 
-| Workflow | Trigger | Job |
+| Workflow | Trigger | What it does |
 |---|---|---|
-| **A – Product Discovery** | daily 08:30 IST, manual | Crawl lender pages politely, extract products with a ladder (regex → embeddings → Gemini), store versioned product variants, start B only if products changed |
-| **B – Matching** | signed webhook, called by A or S | Group users into equivalence classes, compute eligibility with bitmasks, fan out personalised matches, start C |
-| **C – Notification** | called by B | Pick 5 representative users, render deterministic emails, send through SES, mark the rest as dry-run |
-| **S – Startup Sweep** | instance start, every 15 min, manual | Re-run matching for batches whose webhook was missed |
-| **E – Error Handler** | error trigger of A, B, C, S | Record the failure in `workflow_errors` and send one alert email |
+| A: Product Discovery | daily at 08:30 IST, or manually | Crawls lender pages, extracts products with the ladder above, stores versioned product variants, and starts B only if a product changed |
+| B: Matching | signed webhook, or called by A or S | Groups users into equivalence classes, computes eligibility with bitmasks, writes personalised matches and starts C |
+| C: Notification | called by B | Picks 5 representative users, renders their emails from templates, sends them through SES and records everyone else as dry-run |
+| S: Startup Sweep | instance start, every 15 minutes, or manually | Re-runs matching for any batch whose webhook was missed |
+| E: Error Handler | a failure in A, B, C or S | Records the failure in `workflow_errors` and sends one alert email |
 
-Request path in one line: `CSV → S3 → SQS → ingest λ → RDS → HMAC webhook → B → C → SES`.
+The request path is `CSV → S3 → SQS → ingest λ → RDS → HMAC webhook → B → C → SES`.
 
 ### Repository layout
 
@@ -111,30 +104,30 @@ Node 20+, Python 3.12, the AWS CLI with a profile named `clickpe` (override with
 
 ### Steps
 
-1. **Install and test locally**
+1. Install and run the tests locally.
    ```bash
    make venv
    npm install
    make test            # Python + JS suites against a local Postgres in Docker
    ```
-2. **Create the secrets once** (random values, never overwritten):
+2. Create the secrets once. They are random values and are never overwritten.
    ```bash
    make secrets         # /clickpe/dev/{db/password,webhook/secret,n8n/encryption_key,n8n/db_password}
    ```
-3. **Deploy the stack, create the schema, publish the UI**
+3. Deploy the stack, create the schema and publish the UI.
    ```bash
    make deploy          # about 15 minutes the first time (RDS)
    make migrate         # applies db/migrations/*.sql and syncs the webhook secret
    make ui-deploy
    ```
-   Add `--param="schedulerState=ENABLED"` to `npx serverless deploy` to turn on the EC2 start (08:00) and stop (23:00) schedule, Asia/Kolkata. It is **off by default** so it can never cut off a working session.
-4. **Copy the compose file to the instance and open n8n**
+   To turn on the EC2 start (08:00) and stop (23:00) schedule in Asia/Kolkata time, add `--param="schedulerState=ENABLED"` to `npx serverless deploy`. It is off by default so it cannot shut n8n down in the middle of a working session.
+4. Copy the compose file to the instance and open n8n.
    ```bash
    make n8n-push
    make n8n-tunnel      # SSM port-forward; n8n is then at http://localhost:5678
    ```
-   The n8n port is never public. Create the owner account on first visit.
-5. **Create three credentials in n8n** (exact names matter, the workflows refer to them):
+   The n8n port is never public. Create the owner account on your first visit.
+5. Create three credentials in n8n. The workflows refer to them by name, so the names must match exactly.
 
    | Name | Type | Values |
    |---|---|---|
@@ -142,23 +135,23 @@ Node 20+, Python 3.12, the AWS CLI with a profile named `clickpe` (override with
    | `Gemini API key` | Header Auth | header `x-goog-api-key`, value your Gemini key |
    | `AWS SES` | AWS | access key with `ses:SendEmail` and `ses:SendRawEmail`, region `ap-southeast-2` |
 
-6. **Verify SES identities.** The account is in the SES sandbox, so the sender and every recipient must be verified. Use one Gmail address plus `+one` and `+two` aliases, click each verification link.
-7. **Import the workflows** from `n8n/workflows/` in this order: **C, B, A, S, E**. Then open the two *Run Workflow* nodes (in A and S) and pick the sub-workflow B, and in B pick C. For each workflow set the *Error workflow* to E (Settings tab). Publish in the same order: **C, B, A, S, E**. n8n refuses to publish a workflow whose sub-workflow is unpublished, and importing over a published workflow deactivates it.
-8. **Run it.** Open the UI (stack output `UiUrl`), upload a CSV (`make demo-csv SEED=3 ROWS=8000` makes a fresh one), run workflow A once from n8n, and watch the batch go `ingested → matching → matched → notified`.
+6. Verify the SES identities. The account is in the SES sandbox, so the sender and every recipient must be verified. We used one Gmail address plus its `+one` and `+two` aliases, and clicked each verification link.
+7. Import the workflows from `n8n/workflows/` in the order C, B, A, S, E. Open the two *Run Workflow* nodes in A and S and pick workflow B, and in B pick workflow C. In each workflow's Settings tab, set *Error workflow* to E. Publish in the same order, C, B, A, S, E, because n8n will not publish a workflow whose sub-workflow is unpublished, and importing over a published workflow deactivates it.
+8. Open the UI (stack output `UiUrl`) and upload a CSV. `make demo-csv SEED=3 ROWS=8000` makes a fresh one. Run workflow A once from n8n, then watch the batch move through `ingested → matching → matched → notified`.
 
-Workflow JSON is generated from tested code: `make workflows` rewrites `n8n/workflows/*.json`. Credentials and instance ids are never committed.
+The workflow JSON is generated from tested code, and `make workflows` rewrites `n8n/workflows/*.json`. Credentials and instance ids are never committed.
 
 ## 3. Design decisions
 
 ### The Optimization Treasure Hunt
-Once products are clean typed rules, matching can be made very cheap. Naively, every user is checked against every product (users × products checks). Instead:
+Once products are typed rules, matching can be made very cheap. A naive matcher checks every user against every product. This one does the following instead.
 
-1. **Compile criteria at crawl time.** Workflow A turns each page into typed criteria (income, CIBIL, age, employment, rate range, fees), once per product change.
-2. **Equivalence classes.** All thresholds any product uses become breakpoints. A user is reduced to four bucket ids plus employment, so many users share one *class*.
-3. **Bitmasks.** Each product variant is one bit. A class mask is the AND of four precomputed lookups, with no join.
-4. **Per-user diff.** The new mask is XOR-compared with the previous one, so unchanged users cost nothing.
-5. **Offers per class, numbers per user.** Ranking happens once per class; each user's own EMI, APR (with 18% GST on the fee) and maximum amount come from one `INSERT … SELECT`.
-6. **Zero LLM in matching.** LLMs are used only on the product side, where there are a handful of lender pages, never on the user side. See "Our approach in plain words" above.
+1. Workflow A compiles each page into typed criteria (income, CIBIL score, age, employment, rate range, fees) once, when the product changes.
+2. Every threshold that any product uses becomes a breakpoint, so a user reduces to four bucket ids plus an employment type. Many users share the same combination, which we call a class.
+3. Each product variant is one bit. A class's eligibility mask is the AND of four precomputed lookups, with no join.
+4. The new mask is compared with the previous one (XOR), so users whose result has not changed cost nothing.
+5. Offers are ranked once per class. Each user's own EMI, APR (including 18% GST on the processing fee) and maximum amount are then written in a single `INSERT … SELECT`.
+6. LLMs are used only on the product side, where there are a handful of lender pages, and never on the user side (see "Our approach" above).
 
 Measured on RDS `db.t4g.micro`, 8 products:
 
@@ -173,44 +166,45 @@ Measured on RDS `db.t4g.micro`, 8 products:
 | Matches written | 160,392 (89,971 users, 82.5%) | 0 |
 | Fan-out time | 24.4 s | **48 ms** |
 
-The decision itself is nearly free (under 0.7 s for 109k users); the time goes into writing 160k personalised rows. A product change recomputes only the affected classes. In the unit test, 203 users lost eligibility and 431 were rewritten, because classes whose offers re-rank are rewritten too.
+The eligibility decision itself takes under 0.7 s for 109k users. Most of the time goes into writing 160k personalised rows. A product change recomputes only the affected classes: in the unit test, 203 users lost eligibility and 431 were rewritten, because classes whose offers were re-ranked are rewritten as well.
 
-**Correctness guarantee:** `brute_force_matches()` is a slow, obviously-correct reference, and the tests require the bitmask result to equal it exactly.
+`brute_force_matches()` is a slow reference implementation that is easy to check by eye, and the tests require the bitmask result to equal it exactly.
 
 ### Ingestion
-- **Presigned POST** straight to S3 (the Lambda never sees the file) → S3 event → **SQS with a DLQ** → ingest Lambda.
-- **Idempotent:** a `sha256` of the file makes re-uploads report a duplicate. Batch states move only through conditional `UPDATE`s (`pending → processing → ingested → matching → matched → notified | failed`).
-- **Fast and safe loading:** rows stream through `COPY` into a temp stage table, bad rows go to `ingest_errors` with a reason, then one upsert into `users`.
-- **Webhook:** `HMAC-SHA256` over `"<timestamp>." + compact sorted JSON`, valid for 5 minutes. A bad signature goes to an *Ignored* branch and runs nothing.
+The browser uploads the CSV straight to S3 with a presigned POST, so the Lambda never handles the file. The S3 event goes to an SQS queue with a dead-letter queue, and the queue triggers the ingest Lambda.
+
+Each file's `sha256` is stored, so uploading the same file again reports a duplicate. A batch moves through `pending → processing → ingested → matching → matched → notified | failed` only by conditional `UPDATE`s.
+
+Rows stream through `COPY` into a temporary stage table. Bad rows go to `ingest_errors` with a reason, and the rest are upserted into `users` in one statement.
+
+The webhook to n8n is signed with `HMAC-SHA256` over `"<timestamp>." + compact sorted JSON` and is valid for 5 minutes. A request with a bad signature goes to an *Ignored* branch and runs nothing.
 
 ### Crawling
-- **Politeness:** robots.txt is honoured, one fetch per source per run, and pages with an unchanged content hash are skipped (a no-change run made 0 embeddings, 0 Gemini calls and 0 writes: 18 s against 81 s).
-- **Ladder:** regex first, then embeddings to classify sections by meaning, then Gemini only for what remains. Every value Gemini returns is checked against the page (quote, range, candidate list). On a 429 from the main model, the lite model answers.
-- **Provenance and authority:** every field keeps its source quote; a lender's own page outranks an aggregator.
-- **Variants:** each product has `salaried` and `self_employed` variants with a stable bit index (0–63) and a version.
+The crawler honours robots.txt, fetches each source at most once per run and skips pages whose content hash is unchanged. It extracts criteria with regex first, then embeddings, then Gemini for whatever remains, and checks every value Gemini returns against the page (quote, range and candidate list). When the main model returns a 429, the lite model answers.
+
+Every field keeps its source quote, and a lender's own page outranks an aggregator. Each product has `salaried` and `self_employed` variants, each with a stable bit index from 0 to 63 and a version number.
 
 ### Notifications
-- **A representative sample, not a mail-bomb:** 5 users, one per variant (`nbfc_only`, `high_income`, `unlock`, `rich`, `mixed`), go to verified test inboxes. CSV addresses are never emailed. Everyone else is recorded as `dry_run`.
-- **Deterministic emails:** templates with escaped values, KFS-style offer cards, an "unlock tip" (for example "+20 CIBIL unlocks 3 lenders"), and a footer saying this is pre-qualification only.
-- **Idempotent:** a second run finds nothing unnotified and never calls SES.
+Five users, one for each email variant (`nbfc_only`, `high_income`, `unlock`, `rich`, `mixed`), are emailed at verified test inboxes. The addresses in the CSV are never emailed, and everyone else's matches are recorded as `dry_run`.
+
+The emails come from templates with escaped values. Each one has offer cards in the style of a Key Fact Statement (KFS), an unlock tip such as "+20 CIBIL unlocks 3 lenders", and a footer saying the offers are pre-qualification only. A second run finds nobody left to notify and never calls SES.
 
 ### Security and privacy
-- RDS and Lambdas live in private subnets with no NAT; S3 is reached through a free gateway endpoint.
-- Security groups: RDS accepts 5432 only from the Lambda and n8n groups. The n8n UI is reached by SSM port-forward only.
-- Secrets are SSM SecureStrings; nothing secret is in the repo. Alerts carry only the workflow name, node and a message cut to 500 characters.
-- A CloudFormation **stack policy** forbids replacing or deleting the database and the n8n instance.
+RDS and the Lambdas sit in private subnets with no NAT gateway, and reach S3 through a free gateway endpoint. RDS accepts connections on 5432 only from the Lambda and n8n security groups, and the n8n UI is reachable only through an SSM port-forward.
+
+Secrets are SSM SecureStrings and none are in the repo. Error alerts contain only the workflow name, the node and a message cut to 500 characters. A CloudFormation stack policy forbids replacing or deleting the database and the n8n instance.
 
 ### Trade-offs
-- The webhook secret is copied into an `app_config` table because n8n 2.x blocks `$env` in Code nodes. It sits inside the same trust boundary as the DB credentials.
-- No NAT keeps the bill low but means Lambdas cannot call external APIs; that work belongs to n8n.
-- One shared Lambda role (Serverless v4 has no built-in per-function roles), scoped to `uploads/*` and VPC networking.
-- The UI has no authentication; it is a demo surface. Upload size and request rates are limited.
-- The emails are HTML-only (the SES node exposes one body field).
+- n8n 2.x blocks `$env` in Code nodes, so the webhook secret is copied into an `app_config` table. It sits inside the same trust boundary as the database credentials.
+- Without a NAT gateway the bill stays low, but Lambdas cannot call external APIs. That work runs in n8n instead.
+- All Lambdas share one role, because Serverless v4 has no built-in per-function roles. The role is scoped to `uploads/*` and VPC networking.
+- The UI has no authentication, since it is a demo surface. Upload size and request rates are limited.
+- The emails are HTML only, because the SES node has a single body field.
 
-## 4. Testing, cost, troubleshooting
+## 4. Testing, cost and troubleshooting
 
 ### Testing
-`make test` runs about 140 Python tests on a real Postgres 16 and 84 JS tests. They cover the schema, crawl functions, matching, notification bookkeeping, the sweep and error handlers, the stack-safety guards, the Lambdas, the UI rendering (with escaping), and the shape of every generated workflow. The key property test checks bitmask matching against brute force.
+`make test` runs about 140 Python tests against a real Postgres 16 and 84 JS tests. They cover the schema, crawl functions, matching, notification bookkeeping, the sweep and error handlers, the stack safety guards, the Lambdas, the UI helpers and the shape of every generated workflow. The most important test checks that bitmask matching equals the brute-force reference.
 
 ### Cost (ap-southeast-2, list prices)
 | Item | Running 24/7 | Stopped when idle |
@@ -220,23 +214,23 @@ The decision itself is nearly free (under 0.7 s for 109k users); the time goes i
 | Lambda, SQS, S3, CloudFront, SSM, logs | cents | cents |
 | **Total** | **about $42/month** | **about $17/month** |
 
-The assignment window (about 3 days) costs roughly $4–5. Stop RDS and EC2 when not in use. After submission, `npx serverless remove --stage dev` deletes the stack; the final RDS snapshot is kept.
+The three-day assignment window costs roughly $4 to $5. Stop RDS and EC2 when they are not in use. After submission, `npx serverless remove --stage dev` deletes the stack and keeps a final RDS snapshot.
 
 ### Troubleshooting
-- **`ExpiredToken` or sign-in failures:** check the system clock; a few hours of skew breaks AWS sign-in.
-- **Workflow inactive after import:** importing over a published workflow deactivates it. Publish again, C → B → A → S → E.
-- **"Cannot publish: sub-workflow not published":** publish the called workflow first.
-- **Lambda environment change not applied:** `serverless deploy function` does not apply env changes; run `make deploy`.
-- **Sudden Access Denied on a previously working call:** check whether a spend limit paused the project (AWS Settings → Billing).
-- **No emails:** the sender or recipient is not verified in SES, or the account is still in the sandbox.
+- If AWS sign-in fails or you see `ExpiredToken`, check the system clock. A few hours of clock skew is enough to break sign-in.
+- If a workflow is inactive after an import, that is because importing over a published workflow deactivates it. Publish again in the order C, B, A, S, E.
+- If n8n says a sub-workflow is not published, publish the called workflow first.
+- If a Lambda environment change does not take effect, note that `serverless deploy function` does not apply environment changes. Run `make deploy`.
+- If a call that used to work suddenly returns Access Denied, check whether a spend limit has paused the project (AWS Settings > Billing).
+- If no emails arrive, the sender or the recipient is probably not verified in SES. Also check the spam folder: mail sent through SES from a Gmail address often lands there.
 
 ### Limits and future work
-Only a handful of lenders are crawled; rates are estimates, never offers. The email sample is five users by design. Possible next steps: authentication on the UI, per-function IAM roles, a plain-text email part, and multi-lender comparison of true APR over time.
+Only a handful of lenders are crawled, and the rates are estimates, not offers. The email sample is five users by design. Next steps we would take: authentication on the UI, per-function IAM roles, a plain-text email part, a verified sending domain with DKIM, and tracking true APR across lenders over time.
 
 ## 5. Demo script (about 8 minutes)
-1. **Architecture** (1 min): walk the diagram above.
-2. **Upload** (1 min): `make demo-csv`, upload in the UI, watch the batch status change.
-3. **Workflow A** (2 min): show the ladder on the canvas, a run where unchanged pages are skipped, and a Gemini fallback.
-4. **Workflow B** (2 min): show the `match_runs` numbers: 289 classes instead of 872,224 pair checks, 0 LLM calls, a rerun that rewrites nothing.
-5. **Workflow C** (1 min): open the five different emails in the inbox, then the UI funnel panel.
-6. **Resilience** (1 min): workflow S catching a missed webhook, workflow E alerting, the cost table, and privacy choices.
+1. Architecture (1 min): walk through the diagram above.
+2. Upload (1 min): run `make demo-csv`, upload the file in the UI and watch the batch status change.
+3. Workflow A (2 min): show the ladder on the canvas, a run where unchanged pages are skipped, and a Gemini fallback.
+4. Workflow B (2 min): show the `match_runs` numbers, with 289 classes instead of 872,224 pair checks, 0 LLM calls, and a rerun that rewrites nothing.
+5. Workflow C (1 min): open the five different emails in the inbox, then the funnel panel in the UI.
+6. Resilience (1 min): show workflow S catching a missed webhook and workflow E sending an alert, then the cost table and the privacy choices.
