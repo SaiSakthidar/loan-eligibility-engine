@@ -32,3 +32,8 @@ The Loan Eligibility Engine (Engineering Intern).pdf
 # React UI build
 web/node_modules/
 web/dist/
+
+# Local-only files
+plan.md
+CLAUDE.md
+users.csv

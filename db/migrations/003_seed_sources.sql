@@ -1,4 +1,4 @@
--- Locked 2026-10-15 after live research (robots.txt checked on the final URL). See plan.md §5.
+-- Locked 2026-10-15 after live research (robots.txt checked on the final URL).
 INSERT INTO lenders (canonical_name, type, aliases) VALUES
   ('HDFC Bank',            'bank', ARRAY['hdfc bank', 'hdfc']),
   ('ICICI Bank',           'bank', ARRAY['icici bank', 'icici']),

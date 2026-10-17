@@ -145,6 +145,7 @@ def test_lossless_equals_brute_force_on_random_edge_world(world):
     assert mask_pairs(world) == brute_pairs(world)
 
 
+@pytest.mark.skipif(not USERS_CSV.exists(), reason="the assignment's users.csv is not in the repo; place it in the repo root to run this test")
 def test_lossless_on_real_users_csv_with_live_like_products(world):
     live = [{"income": 25000, "credit": 720, "age_min": 21, "age_max": 60}, {"income": 30000, "credit": 700, "age_min": 18, "age_max": 58},
             {"segment": "self_employed", "income": 30000, "credit": 700, "age_min": 23, "maturity": 65}, {"income": 15000, "maturity": 60},
