@@ -10,32 +10,30 @@ Upload a CSV of users, crawl Indian personal-loan products, match every user to 
 ## 1. Architecture
 
 ```mermaid
-flowchart LR
-  UI["Static UI<br/>CloudFront + S3"] -->|presigned POST| S3[(S3 uploads/)]
-  UI -->|GET /status| API[HTTP API]
-  API --> Status[status λ]
-  S3 -->|ObjectCreated| SQS[[SQS ingest queue]]
-  SQS -.->|after 3 failures| DLQ[[DLQ]]
-  SQS --> Ingest[ingest λ]
+flowchart TD
+  User(["User"]) -->|"1. drop CSV"| UI["Static UI<br/>CloudFront + S3"]
+  UI -->|"2. presigned POST"| S3[("S3 uploads")]
+  S3 -->|"3. ObjectCreated"| SQS[["SQS queue"]]
+  SQS -.->|"after 3 failures"| DLQ[["Dead-letter queue"]]
+  SQS -->|"4. trigger"| Ingest["Ingest λ"]
 
-  subgraph VPC["VPC (no NAT) – private subnets"]
-    Ingest -->|COPY + upsert| RDS[(RDS Postgres 16)]
-    Status --> RDS
-    Migrate[migrate λ] --> RDS
+  subgraph VPC["Private VPC, no NAT"]
+    Ingest -->|"5. COPY + upsert"| RDS[("RDS Postgres 16")]
+    Status["Status λ"] --> RDS
   end
 
-  Ingest -->|HMAC-signed webhook| N8N
+  UI -.->|"poll status"| Status
+  Ingest ==>|"6. HMAC-signed webhook"| N8N
 
-  subgraph EC2["EC2 t4g.small – docker-compose"]
-    N8N[n8n]
+  subgraph EC2["EC2 t4g.small, docker-compose"]
+    N8N["n8n<br/>A crawler, B matcher, C notifier<br/>S sweep, E errors"]
   end
 
-  N8N -->|SQL| RDS
-  N8N -->|A: crawl lender pages| Web((Lender sites))
-  N8N -->|A: classify only when needed| Gemini[Gemini API]
-  N8N -->|C: 5 sample emails| SES[Amazon SES]
-  SES --> Inbox((Test inboxes))
-  Sched[EventBridge Scheduler<br/>optional start/stop] -.-> EC2
+  N8N -->|"SQL only"| RDS
+  N8N -->|"A: crawl"| Web(["Lender sites"])
+  N8N -->|"A: only if needed"| Gemini["Gemini API"]
+  N8N -->|"C: 5 sample emails"| SES["Amazon SES"]
+  SES --> Inbox(["Test inboxes"])
 ```
 
 The n8n side:
